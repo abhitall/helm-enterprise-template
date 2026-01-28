@@ -1,0 +1,58 @@
+# Patterns to ignore when building packages.
+# This supports shell glob matching, relative path matching, and
+# negation (prefixed with !). Only one pattern per line.
+
+# Common VCS dirs
+.git/
+.gitignore
+.bzr/
+.bzrignore
+.hg/
+.hgignore
+.svn/
+
+# Common backup files
+*.swp
+*.bak
+*.tmp
+*.orig
+*~
+
+# Various IDEs
+.project
+.idea/
+*.tmproj
+.vscode/
+
+# CI/CD
+.github/
+.gitlab-ci.yml
+.travis.yml
+Jenkinsfile
+action.yml
+
+# Documentation
+*.md
+docs/
+LICENSE
+
+# Examples directory (customer templates)
+examples/
+
+# Test files
+tests/
+*_test.yaml
+test-*.yaml
+
+# Environment-specific values (they are included explicitly during deployment)
+# Uncomment if you want to exclude from chart package
+# values-*.yaml
+
+# Local development
+.env
+.envrc
+*.local
+
+# Build artifacts
+*.tgz
+

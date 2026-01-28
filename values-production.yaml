@@ -1,0 +1,367 @@
+# ===========================================================================
+# Production Environment Values
+# ===========================================================================
+# This file contains environment-specific overrides for production.
+# Production uses the most secure and highly available configuration.
+# ===========================================================================
+
+global:
+  environment: production
+  imageRegistry: ""
+
+# High availability replica count
+replicaCount: 3
+
+# Image configuration - CUSTOMER MUST PROVIDE
+image:
+  repository: ""  # Required: e.g., mycompany/myapp
+  tag: ""         # Required: specific immutable version tag
+  pullPolicy: IfNotPresent
+  # Uncomment for private registries
+  # pullSecrets:
+  #   - name: regcred
+
+# Blue-Green deployment for zero-downtime releases
+deploymentStrategy:
+  type: blueGreen
+  blueGreen:
+    activeService: ""  # Will default to release name
+    previewService: "" # Will default to release name + "-preview"
+    autoPromotionEnabled: false  # Require manual promotion in production
+    scaleDownDelaySeconds: 30
+
+# Production-grade resources
+resources:
+  limits:
+    cpu: "2"
+    memory: 2Gi
+  requests:
+    cpu: 500m
+    memory: 512Mi
+
+# Strict probe settings
+probes:
+  liveness:
+    enabled: true
+    httpGet:
+      path: /health
+      port: http
+    initialDelaySeconds: 30
+    periodSeconds: 15
+    timeoutSeconds: 3
+    failureThreshold: 3
+  readiness:
+    enabled: true
+    httpGet:
+      path: /ready
+      port: http
+    initialDelaySeconds: 10
+    periodSeconds: 10
+    timeoutSeconds: 3
+    failureThreshold: 3
+  startup:
+    enabled: true
+    httpGet:
+      path: /health
+      port: http
+    initialDelaySeconds: 10
+    periodSeconds: 10
+    timeoutSeconds: 3
+    failureThreshold: 30
+
+# Aggressive autoscaling for production
+autoscaling:
+  enabled: true
+  minReplicas: 3
+  maxReplicas: 20
+  targetCPUUtilizationPercentage: 60
+  targetMemoryUtilizationPercentage: 70
+  behavior:
+    scaleDown:
+      stabilizationWindowSeconds: 300
+      policies:
+        - type: Percent
+          value: 10
+          periodSeconds: 60
+        - type: Pods
+          value: 1
+          periodSeconds: 60
+      selectPolicy: Min
+    scaleUp:
+      stabilizationWindowSeconds: 0
+      policies:
+        - type: Percent
+          value: 100
+          periodSeconds: 15
+        - type: Pods
+          value: 4
+          periodSeconds: 15
+      selectPolicy: Max
+
+# Service configuration
+service:
+  enabled: true
+  type: ClusterIP
+  ports:
+    - name: http
+      port: 80
+      targetPort: 8080
+    - name: https
+      port: 443
+      targetPort: 8443
+  annotations:
+    # Add cloud provider annotations as needed
+    # service.beta.kubernetes.io/aws-load-balancer-type: nlb
+
+# Istio - full production configuration
+istio:
+  enabled: true
+  virtualService:
+    enabled: true
+    # gateways:
+    #   - istio-system/main-gateway
+    timeout: 60s
+    retries:
+      attempts: 3
+      perTryTimeout: 20s
+      retryOn: "5xx,reset,connect-failure,retriable-4xx"
+    corsPolicy:
+      allowOrigins:
+        - exact: "https://example.com"  # CUSTOMER MUST MODIFY
+      allowMethods:
+        - GET
+        - POST
+        - PUT
+        - DELETE
+        - OPTIONS
+      allowHeaders:
+        - authorization
+        - content-type
+        - x-request-id
+      maxAge: "24h"
+      allowCredentials: true
+  destinationRule:
+    enabled: true
+    trafficPolicy:
+      connectionPool:
+        tcp:
+          maxConnections: 1000
+          connectTimeout: 10s
+          tcpKeepalive:
+            time: 7200s
+            interval: 75s
+            probes: 10
+        http:
+          h2UpgradePolicy: UPGRADE
+          http1MaxPendingRequests: 1024
+          http2MaxRequests: 1024
+          maxRequestsPerConnection: 100
+          maxRetries: 3
+          idleTimeout: 60s
+      loadBalancer:
+        simple: LEAST_REQUEST
+        localityLbSetting:
+          enabled: true
+        warmupDurationSecs: 30s
+      outlierDetection:
+        consecutive5xxErrors: 3
+        consecutiveGatewayErrors: 3
+        interval: 10s
+        baseEjectionTime: 60s
+        maxEjectionPercent: 30
+        minHealthPercent: 30
+      tls:
+        mode: ISTIO_MUTUAL
+
+  # Example service entries - CUSTOMER SHOULD MODIFY
+  serviceEntries:
+    - name: external-payment-api
+      hosts:
+        - api.payment-provider.com
+      ports:
+        - number: 443
+          name: https
+          protocol: HTTPS
+      resolution: DNS
+      location: MESH_EXTERNAL
+
+  authorizationPolicy:
+    enabled: true
+    action: ALLOW
+    rules:
+      - from:
+          - source:
+              namespaces:
+                - production
+                - istio-system
+              principals:
+                - cluster.local/ns/production/sa/*
+        to:
+          - operation:
+              methods:
+                - GET
+                - POST
+                - PUT
+                - DELETE
+              paths:
+                - /api/*
+                - /health
+                - /ready
+                - /metrics
+
+# Strict network policies
+networkPolicy:
+  enabled: true
+  ingress:
+    - from:
+        # Allow traffic from same namespace
+        - namespaceSelector:
+            matchLabels:
+              name: production
+        # Allow traffic from Istio
+        - namespaceSelector:
+            matchLabels:
+              name: istio-system
+        # Allow traffic from ingress controller
+        - namespaceSelector:
+            matchLabels:
+              name: ingress-nginx
+      ports:
+        - port: 8080
+          protocol: TCP
+        - port: 8443
+          protocol: TCP
+  egress:
+    # Allow traffic to databases
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              name: database
+      ports:
+        - port: 5432  # PostgreSQL
+          protocol: TCP
+        - port: 6379  # Redis
+          protocol: TCP
+    # Allow external HTTPS
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+      ports:
+        - port: 443
+          protocol: TCP
+    # Allow DNS
+    - to:
+        - namespaceSelector: {}
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+
+# PDB for high availability
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 2
+  unhealthyPodEvictionPolicy: IfHealthyBudget
+
+# Service account
+serviceAccount:
+  create: true
+  automount: true
+  annotations:
+    # AWS EKS IAM Role
+    # eks.amazonaws.com/role-arn: arn:aws:iam::ACCOUNT_ID:role/ROLE_NAME
+    # GKE Workload Identity
+    # iam.gke.io/gcp-service-account: GSA_NAME@PROJECT_ID.iam.gserviceaccount.com
+
+# RBAC with minimal permissions
+rbac:
+  create: true
+  rules:
+    - apiGroups: [""]
+      resources: ["configmaps"]
+      verbs: ["get", "list", "watch"]
+    - apiGroups: [""]
+      resources: ["secrets"]
+      verbs: ["get"]
+
+# ConfigMap
+configMap:
+  enabled: true
+  data:
+    LOG_LEVEL: "warn"
+    ENVIRONMENT: "production"
+
+# Ingress
+ingress:
+  enabled: true
+  ingressClassName: nginx
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt-production
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/proxy-body-size: "10m"
+    nginx.ingress.kubernetes.io/rate-limit: "100"
+    nginx.ingress.kubernetes.io/rate-limit-window: "1m"
+  hosts:
+    - host: ""  # CUSTOMER MUST PROVIDE: e.g., myapp.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls:
+    - hosts:
+        - ""  # CUSTOMER MUST PROVIDE: same as above
+      secretName: production-tls-secret
+
+# Strict security context
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 1000
+  runAsGroup: 1000
+  fsGroup: 1000
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  runAsNonRoot: true
+  runAsUser: 1000
+  capabilities:
+    drop:
+      - ALL
+
+# Graceful termination
+terminationGracePeriodSeconds: 60
+
+# Pod distribution
+affinity:
+  podAntiAffinity:
+    preferredDuringSchedulingIgnoredDuringExecution:
+      - weight: 100
+        podAffinityTerm:
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: '{{ include "enterprise-app.name" . }}'
+          topologyKey: kubernetes.io/hostname
+      - weight: 50
+        podAffinityTerm:
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: '{{ include "enterprise-app.name" . }}'
+          topologyKey: topology.kubernetes.io/zone
+
+# Tolerations for dedicated nodes
+tolerations: []
+  # - key: "dedicated"
+  #   operator: "Equal"
+  #   value: "production"
+  #   effect: "NoSchedule"
+
+# Node selector for specific nodes
+nodeSelector: {}
+  # node-type: production
+

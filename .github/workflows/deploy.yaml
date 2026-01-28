@@ -1,0 +1,447 @@
+# ===========================================================================
+# GitHub Actions Workflow for Helm Deployment
+# ===========================================================================
+# This workflow handles automated deployments to different environments
+# using the enterprise Helm chart with environment-specific values files.
+# ===========================================================================
+
+name: Deploy Application
+
+on:
+  push:
+    branches:
+      - main
+      - develop
+      - 'release/*'
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+  pull_request:
+    branches:
+      - main
+      - develop
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Environment to deploy to'
+        required: true
+        default: 'development'
+        type: choice
+        options:
+          - development
+          - staging
+          - production
+      image_tag:
+        description: 'Image tag to deploy'
+        required: false
+        type: string
+
+env:
+  HELM_CHART_PATH: ./helm-enterprise-template
+  # Default values - override in repository secrets/variables
+  IMAGE_REGISTRY: ${{ vars.IMAGE_REGISTRY || 'ghcr.io' }}
+  IMAGE_REPOSITORY: ${{ vars.IMAGE_REPOSITORY || github.repository }}
+
+jobs:
+  # ===========================================================================
+  # Lint and Validate
+  # ===========================================================================
+  lint:
+    name: Lint Helm Chart
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Helm
+        uses: azure/setup-helm@v4
+        with:
+          version: 'v3.14.0'
+
+      - name: Lint Chart
+        run: |
+          helm lint ${{ env.HELM_CHART_PATH }}
+
+      - name: Template Validation - Development
+        run: |
+          helm template test-release ${{ env.HELM_CHART_PATH }} \
+            -f ${{ env.HELM_CHART_PATH }}/values-dev.yaml \
+            --set image.repository=test/app \
+            --set image.tag=latest \
+            --debug
+
+      - name: Template Validation - Staging
+        run: |
+          helm template test-release ${{ env.HELM_CHART_PATH }} \
+            -f ${{ env.HELM_CHART_PATH }}/values-staging.yaml \
+            --set image.repository=test/app \
+            --set image.tag=v1.0.0 \
+            --set ingress.hosts[0].host=test.example.com \
+            --set ingress.tls[0].hosts[0]=test.example.com \
+            --debug
+
+      - name: Template Validation - Production
+        run: |
+          helm template test-release ${{ env.HELM_CHART_PATH }} \
+            -f ${{ env.HELM_CHART_PATH }}/values-production.yaml \
+            --set image.repository=test/app \
+            --set image.tag=v1.0.0 \
+            --set ingress.hosts[0].host=test.example.com \
+            --set ingress.tls[0].hosts[0]=test.example.com \
+            --debug
+
+  # ===========================================================================
+  # Build and Push Container Image
+  # ===========================================================================
+  build:
+    name: Build Container Image
+    runs-on: ubuntu-latest
+    needs: lint
+    if: github.event_name != 'pull_request'
+    outputs:
+      image_tag: ${{ steps.meta.outputs.version }}
+      image_digest: ${{ steps.build.outputs.digest }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.IMAGE_REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.IMAGE_REGISTRY }}/${{ env.IMAGE_REPOSITORY }}
+          tags: |
+            type=ref,event=branch
+            type=ref,event=pr
+            type=semver,pattern={{version}}
+            type=sha,prefix=sha-
+            type=raw,value=${{ github.event.inputs.image_tag }},enable=${{ github.event.inputs.image_tag != '' }}
+
+      - name: Build and push
+        id: build
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          platforms: linux/amd64,linux/arm64
+
+  # ===========================================================================
+  # Deploy to Development
+  # ===========================================================================
+  deploy-development:
+    name: Deploy to Development
+    runs-on: ubuntu-latest
+    needs: build
+    if: |
+      github.ref == 'refs/heads/develop' ||
+      (github.event_name == 'workflow_dispatch' && github.event.inputs.environment == 'development')
+    environment:
+      name: development
+      url: https://dev.${{ vars.DOMAIN }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Helm
+        uses: azure/setup-helm@v4
+        with:
+          version: 'v3.14.0'
+
+      - name: Configure kubectl
+        uses: azure/setup-kubectl@v3
+        with:
+          version: 'v1.28.0'
+
+      - name: Set up kubeconfig
+        run: |
+          mkdir -p ~/.kube
+          echo "${{ secrets.KUBE_CONFIG_DEV }}" | base64 -d > ~/.kube/config
+          chmod 600 ~/.kube/config
+
+      - name: Deploy to Development
+        run: |
+          IMAGE_TAG="${{ github.event.inputs.image_tag || needs.build.outputs.image_tag }}"
+
+          helm upgrade --install ${{ vars.RELEASE_NAME || 'enterprise-app' }} \
+            ${{ env.HELM_CHART_PATH }} \
+            --namespace ${{ vars.NAMESPACE || 'development' }} \
+            --create-namespace \
+            -f ${{ env.HELM_CHART_PATH }}/values-dev.yaml \
+            --set image.repository=${{ env.IMAGE_REGISTRY }}/${{ env.IMAGE_REPOSITORY }} \
+            --set image.tag=${IMAGE_TAG} \
+            --set global.environment=development \
+            --wait \
+            --timeout 10m
+
+      - name: Verify Deployment
+        run: |
+          kubectl rollout status deployment/${{ vars.RELEASE_NAME || 'enterprise-app' }} \
+            -n ${{ vars.NAMESPACE || 'development' }} \
+            --timeout=5m
+
+  # ===========================================================================
+  # Deploy to Staging
+  # ===========================================================================
+  deploy-staging:
+    name: Deploy to Staging
+    runs-on: ubuntu-latest
+    needs: build
+    if: |
+      startsWith(github.ref, 'refs/heads/release/') ||
+      (github.event_name == 'workflow_dispatch' && github.event.inputs.environment == 'staging')
+    environment:
+      name: staging
+      url: https://staging.${{ vars.DOMAIN }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Helm
+        uses: azure/setup-helm@v4
+        with:
+          version: 'v3.14.0'
+
+      - name: Configure kubectl
+        uses: azure/setup-kubectl@v3
+        with:
+          version: 'v1.28.0'
+
+      - name: Install Argo Rollouts kubectl plugin
+        run: |
+          curl -LO https://github.com/argoproj/argo-rollouts/releases/latest/download/kubectl-argo-rollouts-linux-amd64
+          chmod +x ./kubectl-argo-rollouts-linux-amd64
+          sudo mv ./kubectl-argo-rollouts-linux-amd64 /usr/local/bin/kubectl-argo-rollouts
+
+      - name: Set up kubeconfig
+        run: |
+          mkdir -p ~/.kube
+          echo "${{ secrets.KUBE_CONFIG_STAGING }}" | base64 -d > ~/.kube/config
+          chmod 600 ~/.kube/config
+
+      - name: Deploy to Staging
+        run: |
+          IMAGE_TAG="${{ github.event.inputs.image_tag || needs.build.outputs.image_tag }}"
+
+          helm upgrade --install ${{ vars.RELEASE_NAME || 'enterprise-app' }} \
+            ${{ env.HELM_CHART_PATH }} \
+            --namespace ${{ vars.NAMESPACE || 'staging' }} \
+            --create-namespace \
+            -f ${{ env.HELM_CHART_PATH }}/values-staging.yaml \
+            --set image.repository=${{ env.IMAGE_REGISTRY }}/${{ env.IMAGE_REPOSITORY }} \
+            --set image.tag=${IMAGE_TAG} \
+            --set global.environment=staging \
+            --set ingress.hosts[0].host=staging.${{ vars.DOMAIN }} \
+            --set ingress.tls[0].hosts[0]=staging.${{ vars.DOMAIN }} \
+            --wait \
+            --timeout 15m
+
+      - name: Monitor Canary Rollout
+        run: |
+          echo "Monitoring canary rollout..."
+          kubectl-argo-rollouts status ${{ vars.RELEASE_NAME || 'enterprise-app' }} \
+            -n ${{ vars.NAMESPACE || 'staging' }} \
+            --watch \
+            --timeout 15m
+
+  # ===========================================================================
+  # Deploy to Production
+  # ===========================================================================
+  deploy-production:
+    name: Deploy to Production
+    runs-on: ubuntu-latest
+    needs: [build, deploy-staging]
+    if: |
+      github.ref == 'refs/heads/main' ||
+      (github.event_name == 'workflow_dispatch' && github.event.inputs.environment == 'production')
+    environment:
+      name: production
+      url: https://${{ vars.DOMAIN }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Helm
+        uses: azure/setup-helm@v4
+        with:
+          version: 'v3.14.0'
+
+      - name: Configure kubectl
+        uses: azure/setup-kubectl@v3
+        with:
+          version: 'v1.28.0'
+
+      - name: Install Argo Rollouts kubectl plugin
+        run: |
+          curl -LO https://github.com/argoproj/argo-rollouts/releases/latest/download/kubectl-argo-rollouts-linux-amd64
+          chmod +x ./kubectl-argo-rollouts-linux-amd64
+          sudo mv ./kubectl-argo-rollouts-linux-amd64 /usr/local/bin/kubectl-argo-rollouts
+
+      - name: Set up kubeconfig
+        run: |
+          mkdir -p ~/.kube
+          echo "${{ secrets.KUBE_CONFIG_PROD }}" | base64 -d > ~/.kube/config
+          chmod 600 ~/.kube/config
+
+      - name: Deploy to Production (Blue-Green)
+        run: |
+          IMAGE_TAG="${{ github.event.inputs.image_tag || needs.build.outputs.image_tag }}"
+
+          helm upgrade --install ${{ vars.RELEASE_NAME || 'enterprise-app' }} \
+            ${{ env.HELM_CHART_PATH }} \
+            --namespace ${{ vars.NAMESPACE || 'production' }} \
+            --create-namespace \
+            -f ${{ env.HELM_CHART_PATH }}/values-production.yaml \
+            --set image.repository=${{ env.IMAGE_REGISTRY }}/${{ env.IMAGE_REPOSITORY }} \
+            --set image.tag=${IMAGE_TAG} \
+            --set global.environment=production \
+            --set ingress.hosts[0].host=${{ vars.DOMAIN }} \
+            --set ingress.tls[0].hosts[0]=${{ vars.DOMAIN }} \
+            --timeout 20m
+
+      - name: Wait for Preview Deployment
+        run: |
+          echo "Waiting for preview deployment to be ready..."
+          kubectl-argo-rollouts status ${{ vars.RELEASE_NAME || 'enterprise-app' }} \
+            -n ${{ vars.NAMESPACE || 'production' }} \
+            --timeout 10m
+
+      - name: Run Smoke Tests on Preview
+        run: |
+          echo "Running smoke tests on preview service..."
+          PREVIEW_SERVICE="${{ vars.RELEASE_NAME || 'enterprise-app' }}-preview"
+
+          # Port-forward to preview service and run tests
+          kubectl port-forward svc/${PREVIEW_SERVICE} 8080:80 \
+            -n ${{ vars.NAMESPACE || 'production' }} &
+          PF_PID=$!
+          sleep 5
+
+          # Basic health check
+          curl -f http://localhost:8080/health || { kill $PF_PID; exit 1; }
+
+          kill $PF_PID
+          echo "Smoke tests passed!"
+
+      # Manual promotion required for production blue-green
+      - name: Create Promotion Issue
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const issue = await github.rest.issues.create({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              title: `🚀 Production Promotion Required - ${context.sha.substring(0, 7)}`,
+              body: `## Production Blue-Green Promotion
+
+              A new version has been deployed to the **preview** environment in production.
+
+              **Details:**
+              - Commit: ${context.sha}
+              - Image Tag: ${{ needs.build.outputs.image_tag }}
+              - Workflow Run: [#${context.runNumber}](${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId})
+
+              ## Next Steps
+
+              1. ✅ Verify the preview deployment is healthy
+              2. ✅ Run any additional manual tests
+              3. When ready, promote using:
+
+              \`\`\`bash
+              kubectl argo rollouts promote ${{ vars.RELEASE_NAME || 'enterprise-app' }} -n ${{ vars.NAMESPACE || 'production' }}
+              \`\`\`
+
+              Or abort if issues are found:
+
+              \`\`\`bash
+              kubectl argo rollouts abort ${{ vars.RELEASE_NAME || 'enterprise-app' }} -n ${{ vars.NAMESPACE || 'production' }}
+              \`\`\`
+
+              ---
+              *This issue was automatically created by the deployment workflow.*
+              `,
+              labels: ['deployment', 'production', 'pending-review']
+            });
+            console.log(`Created issue #${issue.data.number}`);
+
+  # ===========================================================================
+  # Cleanup old releases
+  # ===========================================================================
+  cleanup:
+    name: Cleanup Old Releases
+    runs-on: ubuntu-latest
+    needs: [deploy-development, deploy-staging, deploy-production]
+    if: always()
+    steps:
+      - name: Cleanup old container images
+        uses: actions/delete-package-versions@v5
+        with:
+          package-name: ${{ env.IMAGE_REPOSITORY }}
+          package-type: container
+          min-versions-to-keep: 10
+          delete-only-untagged-versions: true
+
+  # ===========================================================================
+  # Notification
+  # ===========================================================================
+  notify:
+    name: Send Notifications
+    runs-on: ubuntu-latest
+    needs: [deploy-development, deploy-staging, deploy-production]
+    if: always()
+    steps:
+      - name: Send Slack Notification
+        if: vars.SLACK_WEBHOOK_URL != ''
+        uses: slackapi/slack-github-action@v1
+        with:
+          payload: |
+            {
+              "text": "Deployment ${{ job.status }}",
+              "blocks": [
+                {
+                  "type": "header",
+                  "text": {
+                    "type": "plain_text",
+                    "text": "🚀 Deployment ${{ job.status }}"
+                  }
+                },
+                {
+                  "type": "section",
+                  "fields": [
+                    {
+                      "type": "mrkdwn",
+                      "text": "*Repository:*\n${{ github.repository }}"
+                    },
+                    {
+                      "type": "mrkdwn",
+                      "text": "*Branch:*\n${{ github.ref_name }}"
+                    },
+                    {
+                      "type": "mrkdwn",
+                      "text": "*Commit:*\n${{ github.sha }}"
+                    },
+                    {
+                      "type": "mrkdwn",
+                      "text": "*Workflow:*\n<${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}|View Run>"
+                    }
+                  ]
+                }
+              ]
+            }
+        env:
+          SLACK_WEBHOOK_URL: ${{ vars.SLACK_WEBHOOK_URL }}
+          SLACK_WEBHOOK_TYPE: INCOMING_WEBHOOK
+

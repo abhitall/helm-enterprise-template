@@ -1,0 +1,115 @@
+{{- if .Values.networkPolicy.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "enterprise-app.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "enterprise-app.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "enterprise-app.selectorLabels" . | nindent 6 }}
+  policyTypes:
+    {{- if .Values.networkPolicy.ingress }}
+    - Ingress
+    {{- end }}
+    {{- if .Values.networkPolicy.egress }}
+    - Egress
+    {{- end }}
+  {{- if .Values.networkPolicy.ingress }}
+  ingress:
+    {{- range .Values.networkPolicy.ingress }}
+    - {{- if .from }}
+      from:
+        {{- range .from }}
+        - {{- if .namespaceSelector }}
+          namespaceSelector:
+            {{- if .namespaceSelector.matchLabels }}
+            matchLabels:
+              {{- toYaml .namespaceSelector.matchLabels | nindent 14 }}
+            {{- end }}
+            {{- if .namespaceSelector.matchExpressions }}
+            matchExpressions:
+              {{- toYaml .namespaceSelector.matchExpressions | nindent 14 }}
+            {{- end }}
+          {{- end }}
+          {{- if .podSelector }}
+          podSelector:
+            {{- if .podSelector.matchLabels }}
+            matchLabels:
+              {{- toYaml .podSelector.matchLabels | nindent 14 }}
+            {{- end }}
+            {{- if .podSelector.matchExpressions }}
+            matchExpressions:
+              {{- toYaml .podSelector.matchExpressions | nindent 14 }}
+            {{- end }}
+          {{- end }}
+          {{- if .ipBlock }}
+          ipBlock:
+            cidr: {{ .ipBlock.cidr }}
+            {{- if .ipBlock.except }}
+            except:
+              {{- toYaml .ipBlock.except | nindent 14 }}
+            {{- end }}
+          {{- end }}
+        {{- end }}
+      {{- end }}
+      {{- if .ports }}
+      ports:
+        {{- range .ports }}
+        - port: {{ .port }}
+          protocol: {{ .protocol | default "TCP" }}
+        {{- end }}
+      {{- end }}
+    {{- end }}
+  {{- end }}
+  {{- if .Values.networkPolicy.egress }}
+  egress:
+    {{- range .Values.networkPolicy.egress }}
+    - {{- if .to }}
+      to:
+        {{- range .to }}
+        - {{- if .namespaceSelector }}
+          namespaceSelector:
+            {{- if .namespaceSelector.matchLabels }}
+            matchLabels:
+              {{- toYaml .namespaceSelector.matchLabels | nindent 14 }}
+            {{- end }}
+            {{- if .namespaceSelector.matchExpressions }}
+            matchExpressions:
+              {{- toYaml .namespaceSelector.matchExpressions | nindent 14 }}
+            {{- end }}
+          {{- end }}
+          {{- if .podSelector }}
+          podSelector:
+            {{- if .podSelector.matchLabels }}
+            matchLabels:
+              {{- toYaml .podSelector.matchLabels | nindent 14 }}
+            {{- end }}
+            {{- if .podSelector.matchExpressions }}
+            matchExpressions:
+              {{- toYaml .podSelector.matchExpressions | nindent 14 }}
+            {{- end }}
+          {{- end }}
+          {{- if .ipBlock }}
+          ipBlock:
+            cidr: {{ .ipBlock.cidr }}
+            {{- if .ipBlock.except }}
+            except:
+              {{- toYaml .ipBlock.except | nindent 14 }}
+            {{- end }}
+          {{- end }}
+        {{- end }}
+      {{- end }}
+      {{- if .ports }}
+      ports:
+        {{- range .ports }}
+        - port: {{ .port }}
+          protocol: {{ .protocol | default "TCP" }}
+        {{- end }}
+      {{- end }}
+    {{- end }}
+  {{- end }}
+{{- end }}
+

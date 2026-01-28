@@ -1,0 +1,48 @@
+# ===========================================================================
+# Simple Deployment Workflow Using Composite Action
+# ===========================================================================
+# This is the simplest way to use the enterprise Helm chart.
+# Copy this to your repository at: .github/workflows/deploy.yml
+#
+# REQUIRED SETUP:
+# 1. Create a values.yaml file in your repository
+# 2. Add KUBECONFIG secret to your repository
+# 3. Update 'your-org' with the organization hosting the chart and action
+# ===========================================================================
+
+name: Deploy
+
+on:
+  push:
+    branches: [main, develop]
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # ⚠️ UPDATE: Replace 'your-org' with the organization hosting the action
+      - name: Deploy to Kubernetes
+        uses: REPLACE_WITH_YOUR_ORG/REPLACE_WITH_REPO_NAME@v1
+        with:
+          # Required settings
+          environment: ${{ github.ref == 'refs/heads/main' && 'production' || 'development' }}
+          values-file: ./values.yaml
+          kubeconfig: ${{ secrets.KUBECONFIG }}
+
+          # Application settings
+          release-name: my-app
+          namespace: my-app
+          image-repository: ${{ github.repository }}
+          image-tag: ${{ github.sha }}
+
+          # Chart settings - ⚠️ UPDATE: Replace with your chart repository
+          chart-repository: ghcr.io/REPLACE_WITH_YOUR_ORG/charts/enterprise-app-template
+
+          # Deployment settings
+          deployment-strategy: rolling
+          helm-timeout: 10m
+

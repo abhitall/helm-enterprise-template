@@ -1,0 +1,158 @@
+# ===========================================================================
+# Customer Example Values File
+# ===========================================================================
+# This is a minimal values file that customers can use to deploy their
+# modernized mainframe applications. Copy this to your repository and
+# customize it for your application.
+#
+# Tested Platforms:
+# - Kubernetes 1.26+
+# - OpenShift 4.14+ (including IBM Z / s390x)
+#
+# For full configuration options, see the enterprise chart documentation.
+# ===========================================================================
+
+# -----------------------------------------------------------------------------
+# Application Settings
+# -----------------------------------------------------------------------------
+# Define your container image and basic application settings
+
+image:
+  # Your container image repository
+  # Replace with your actual image: ghcr.io/YOUR_ORG/YOUR_APP
+  repository: "REPLACE_WITH_YOUR_REGISTRY/REPLACE_WITH_YOUR_APP"
+
+  # Image tag - typically set by CI/CD pipeline
+  tag: ""
+
+  # Image pull policy
+  pullPolicy: IfNotPresent
+
+# Number of replicas (for non-HPA deployments)
+replicaCount: 2
+
+# -----------------------------------------------------------------------------
+# Container Configuration
+# -----------------------------------------------------------------------------
+# Define the ports your application exposes
+
+containerPorts:
+  - name: http
+    port: 8080
+    protocol: TCP
+
+# Resource requests and limits
+resources:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+  limits:
+    cpu: 500m
+    memory: 512Mi
+
+# -----------------------------------------------------------------------------
+# Health Checks
+# -----------------------------------------------------------------------------
+# Configure health check endpoints for your application
+
+livenessProbe:
+  enabled: true
+  httpGet:
+    path: /health
+    port: http
+  initialDelaySeconds: 30
+  periodSeconds: 10
+
+readinessProbe:
+  enabled: true
+  httpGet:
+    path: /ready
+    port: http
+  initialDelaySeconds: 10
+  periodSeconds: 10
+
+# -----------------------------------------------------------------------------
+# Service Configuration
+# -----------------------------------------------------------------------------
+# How to expose your application within the cluster
+
+service:
+  enabled: true
+  type: ClusterIP
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+      protocol: TCP
+
+# -----------------------------------------------------------------------------
+# OpenShift Route Configuration (Alternative to Ingress)
+# -----------------------------------------------------------------------------
+# Use this instead of Ingress when deploying to OpenShift
+
+route:
+  enabled: false
+  # host: myapp.apps.cluster.example.com
+  tls:
+    enabled: true
+    termination: edge
+    insecureEdgeTerminationPolicy: Redirect
+
+# -----------------------------------------------------------------------------
+# Environment Variables
+# -----------------------------------------------------------------------------
+# Define environment variables for your application
+
+env:
+  - name: APP_ENV
+    value: "production"
+  # Add database connection, API keys via secrets
+  # - name: DATABASE_URL
+  #   valueFrom:
+  #     secretKeyRef:
+  #       name: app-secrets
+  #       key: database-url
+
+# -----------------------------------------------------------------------------
+# Optional: Autoscaling
+# -----------------------------------------------------------------------------
+# Enable HPA for automatic scaling
+
+autoscaling:
+  enabled: false
+  minReplicas: 2
+  maxReplicas: 10
+  targetCPUUtilizationPercentage: 80
+
+# -----------------------------------------------------------------------------
+# Optional: Ingress
+# -----------------------------------------------------------------------------
+# Configure ingress (if not using Istio)
+
+ingress:
+  enabled: false
+  # ingressClassName: nginx
+  # hosts:
+  #   - host: myapp.example.com
+  #     paths:
+  #       - path: /
+  #         pathType: Prefix
+
+# -----------------------------------------------------------------------------
+# Optional: Istio Service Mesh
+# -----------------------------------------------------------------------------
+# Configure Istio features (recommended for mainframe modernization)
+
+istio:
+  enabled: true
+  virtualService:
+    enabled: true
+    hosts: []  # Will be set via workflow
+    gateways:
+      - istio-system/main-gateway
+    timeout: "30s"
+    retries:
+      attempts: 3
+      perTryTimeout: "10s"
+      retryOn: "5xx,reset,connect-failure"
+

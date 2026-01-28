@@ -1,0 +1,178 @@
+
+🎉 {{ include "enterprise-app.fullname" . }} has been deployed successfully!
+
+===========================================================================
+📋 DEPLOYMENT SUMMARY
+===========================================================================
+
+Chart: {{ .Chart.Name }}-{{ .Chart.Version }}
+Namespace: {{ .Release.Namespace }}
+Deployment Strategy: {{ .Values.deploymentStrategy.type }}
+
+===========================================================================
+📊 APPLICATION STATUS
+===========================================================================
+
+To check the status of your deployment, run:
+
+{{- if eq .Values.deploymentStrategy.type "rolling" }}
+  kubectl get deployment {{ include "enterprise-app.fullname" . }} -n {{ .Release.Namespace }}
+  kubectl rollout status deployment/{{ include "enterprise-app.fullname" . }} -n {{ .Release.Namespace }}
+{{- else }}
+  kubectl get rollout {{ include "enterprise-app.fullname" . }} -n {{ .Release.Namespace }}
+  kubectl argo rollouts status {{ include "enterprise-app.fullname" . }} -n {{ .Release.Namespace }}
+{{- end }}
+
+To view the pods:
+  kubectl get pods -l app.kubernetes.io/name={{ include "enterprise-app.name" . }} -n {{ .Release.Namespace }}
+
+===========================================================================
+🌐 ACCESSING YOUR APPLICATION
+===========================================================================
+
+{{- if .Values.service.enabled }}
+{{- if eq .Values.service.type "ClusterIP" }}
+
+Your service is deployed as ClusterIP. To access it locally:
+  kubectl port-forward svc/{{ include "enterprise-app.fullname" . }} {{ (index .Values.service.ports 0).port }}:{{ (index .Values.service.ports 0).port }} -n {{ .Release.Namespace }}
+
+Then visit: http://localhost:{{ (index .Values.service.ports 0).port }}
+
+{{- else if eq .Values.service.type "NodePort" }}
+
+Your service is deployed as NodePort. To get the external access URL:
+  export NODE_PORT=$(kubectl get -n {{ .Release.Namespace }} -o jsonpath="{.spec.ports[0].nodePort}" services {{ include "enterprise-app.fullname" . }})
+  export NODE_IP=$(kubectl get nodes -o jsonpath="{.items[0].status.addresses[0].address}")
+  echo "Application URL: http://$NODE_IP:$NODE_PORT"
+
+{{- else if eq .Values.service.type "LoadBalancer" }}
+
+Your service is deployed as LoadBalancer. To get the external IP:
+  kubectl get svc {{ include "enterprise-app.fullname" . }} -n {{ .Release.Namespace }} -o jsonpath='{.status.loadBalancer.ingress[0].ip}'
+
+NOTE: It may take a few minutes for the LoadBalancer IP to be available.
+
+{{- end }}
+{{- end }}
+
+{{- if .Values.ingress.enabled }}
+
+Ingress is enabled. Your application is available at:
+{{- range .Values.ingress.hosts }}
+  - http{{ if $.Values.ingress.tls }}s{{ end }}://{{ .host }}{{ (index .paths 0).path }}
+{{- end }}
+
+{{- end }}
+
+{{- if .Values.istio.enabled }}
+
+===========================================================================
+🔷 ISTIO SERVICE MESH
+===========================================================================
+
+Istio is enabled for this deployment.
+
+{{- if .Values.istio.virtualService.enabled }}
+VirtualService: {{ include "enterprise-app.fullname" . }}
+{{- end }}
+{{- if .Values.istio.destinationRule.enabled }}
+DestinationRule: {{ include "enterprise-app.fullname" . }}
+{{- end }}
+{{- if .Values.istio.serviceEntries }}
+ServiceEntries: {{ len .Values.istio.serviceEntries }} configured
+{{- end }}
+{{- if .Values.istio.authorizationPolicy.enabled }}
+AuthorizationPolicy: {{ include "enterprise-app.fullname" . }}
+{{- end }}
+
+To check Istio configuration:
+  kubectl get virtualservice,destinationrule,serviceentry,authorizationpolicy -n {{ .Release.Namespace }}
+
+{{- end }}
+
+{{- if .Values.autoscaling.enabled }}
+
+===========================================================================
+📈 AUTOSCALING
+===========================================================================
+
+HPA is enabled with the following configuration:
+  Min Replicas: {{ .Values.autoscaling.minReplicas }}
+  Max Replicas: {{ .Values.autoscaling.maxReplicas }}
+{{- if .Values.autoscaling.targetCPUUtilizationPercentage }}
+  CPU Target: {{ .Values.autoscaling.targetCPUUtilizationPercentage }}%
+{{- end }}
+{{- if .Values.autoscaling.targetMemoryUtilizationPercentage }}
+  Memory Target: {{ .Values.autoscaling.targetMemoryUtilizationPercentage }}%
+{{- end }}
+
+To check HPA status:
+  kubectl get hpa {{ include "enterprise-app.fullname" . }} -n {{ .Release.Namespace }}
+
+{{- end }}
+
+{{- if eq .Values.deploymentStrategy.type "blueGreen" }}
+
+===========================================================================
+🔵🟢 BLUE-GREEN DEPLOYMENT
+===========================================================================
+
+Active Service: {{ include "enterprise-app.fullname" . }}
+Preview Service: {{ include "enterprise-app.fullname" . }}-preview
+
+Auto Promotion: {{ .Values.deploymentStrategy.blueGreen.autoPromotionEnabled }}
+
+To promote the preview to active:
+  kubectl argo rollouts promote {{ include "enterprise-app.fullname" . }} -n {{ .Release.Namespace }}
+
+To abort the rollout:
+  kubectl argo rollouts abort {{ include "enterprise-app.fullname" . }} -n {{ .Release.Namespace }}
+
+{{- end }}
+
+{{- if eq .Values.deploymentStrategy.type "canary" }}
+
+===========================================================================
+🐦 CANARY DEPLOYMENT
+===========================================================================
+
+Canary steps configured:
+{{- range .Values.deploymentStrategy.canary.steps }}
+{{- if .setWeight }}
+  - Set weight to {{ .setWeight }}%
+{{- end }}
+{{- if .pause }}
+  - Pause{{ if .pause.duration }} for {{ .pause.duration }}{{ else }} (manual promotion required){{ end }}
+{{- end }}
+{{- if .analysis }}
+  - Run analysis
+{{- end }}
+{{- end }}
+
+To check rollout status:
+  kubectl argo rollouts get rollout {{ include "enterprise-app.fullname" . }} -n {{ .Release.Namespace }}
+
+To manually promote:
+  kubectl argo rollouts promote {{ include "enterprise-app.fullname" . }} -n {{ .Release.Namespace }}
+
+{{- end }}
+
+===========================================================================
+📝 USEFUL COMMANDS
+===========================================================================
+
+View logs:
+  kubectl logs -l app.kubernetes.io/name={{ include "enterprise-app.name" . }} -n {{ .Release.Namespace }} -f
+
+Describe deployment:
+{{- if eq .Values.deploymentStrategy.type "rolling" }}
+  kubectl describe deployment {{ include "enterprise-app.fullname" . }} -n {{ .Release.Namespace }}
+{{- else }}
+  kubectl describe rollout {{ include "enterprise-app.fullname" . }} -n {{ .Release.Namespace }}
+{{- end }}
+
+View all resources:
+  kubectl get all -l app.kubernetes.io/instance={{ .Release.Name }} -n {{ .Release.Namespace }}
+
+===========================================================================
+

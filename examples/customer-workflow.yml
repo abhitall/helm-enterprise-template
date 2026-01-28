@@ -1,0 +1,108 @@
+# ===========================================================================
+# Customer Deployment Workflow - COPY THIS TO YOUR REPOSITORY
+# ===========================================================================
+# This workflow uses the enterprise Helm chart to deploy your modernized
+# mainframe application to Kubernetes.
+#
+# SETUP INSTRUCTIONS:
+# 1. Copy this file to your repository at: .github/workflows/deploy.yml
+# 2. Create a values.yaml file in your repository (see customer-values.yaml)
+# 3. Update the 'your-org' references below with the actual org hosting the chart
+# 4. Add the following secrets to your repository:
+#    - KUBECONFIG_DEV, KUBECONFIG_STAGING, KUBECONFIG_PROD: Base64-encoded kubeconfigs
+# 5. Update the domain and other settings for your application
+#
+# That's it! Push to main/develop to trigger deployments.
+# ===========================================================================
+
+name: Deploy Application
+
+on:
+  push:
+    branches:
+      - main
+      - develop
+      - 'release/*'
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Environment to deploy'
+        required: true
+        default: 'development'
+        type: choice
+        options:
+          - development
+          - staging
+          - production
+      image-tag:
+        description: 'Image tag to deploy'
+        required: false
+        type: string
+
+# ⚠️  UPDATE THIS: Replace 'your-org' with the organization hosting the enterprise chart
+env:
+  CHART_REPO: ghcr.io/REPLACE_WITH_YOUR_ORG/charts/enterprise-app-template
+  WORKFLOW_REPO: REPLACE_WITH_YOUR_ORG/REPLACE_WITH_REPO_NAME
+
+jobs:
+  # ===========================================================================
+  # Deploy to Development (on develop branch)
+  # ===========================================================================
+  deploy-dev:
+    if: github.ref == 'refs/heads/develop' || (github.event_name == 'workflow_dispatch' && github.event.inputs.environment == 'development')
+    uses: REPLACE_WITH_YOUR_ORG/REPLACE_WITH_REPO_NAME/.github/workflows/deploy-reusable.yml@v1
+    with:
+      environment: development
+      values-file: ./helm/values.yaml
+      release-name: my-app
+      namespace: development
+      image-repository: ${{ github.repository }}
+      chart-repository: ghcr.io/REPLACE_WITH_YOUR_ORG/charts/enterprise-app-template  # ⚠️ UPDATE THIS
+      deployment-strategy: rolling
+      domain: example.com
+    secrets:
+      kubeconfig: ${{ secrets.KUBECONFIG_DEV }}
+
+  # ===========================================================================
+  # Deploy to Staging (on release/* branches)
+  # ===========================================================================
+  deploy-staging:
+    if: startsWith(github.ref, 'refs/heads/release/') || (github.event_name == 'workflow_dispatch' && github.event.inputs.environment == 'staging')
+    uses: REPLACE_WITH_YOUR_ORG/REPLACE_WITH_REPO_NAME/.github/workflows/deploy-reusable.yml@v1
+    with:
+      environment: staging
+      values-file: ./helm/values.yaml
+      extra-values-files: ./helm/values-staging.yaml
+      release-name: my-app
+      namespace: staging
+      image-repository: ${{ github.repository }}
+      chart-repository: ghcr.io/REPLACE_WITH_YOUR_ORG/charts/enterprise-app-template  # ⚠️ UPDATE THIS
+      deployment-strategy: canary
+      domain: example.com
+    secrets:
+      kubeconfig: ${{ secrets.KUBECONFIG_STAGING }}
+
+  # ===========================================================================
+  # Deploy to Production (on main branch, requires staging)
+  # ===========================================================================
+  deploy-production:
+    if: github.ref == 'refs/heads/main' || (github.event_name == 'workflow_dispatch' && github.event.inputs.environment == 'production')
+    needs: deploy-staging
+    uses: REPLACE_WITH_YOUR_ORG/REPLACE_WITH_REPO_NAME/.github/workflows/deploy-reusable.yml@v1
+    with:
+      environment: production
+      values-file: ./helm/values.yaml
+      extra-values-files: ./helm/values-production.yaml
+      release-name: my-app
+      namespace: production
+      image-repository: ${{ github.repository }}
+      chart-repository: ghcr.io/REPLACE_WITH_YOUR_ORG/charts/enterprise-app-template  # ⚠️ UPDATE THIS
+      deployment-strategy: blueGreen
+      domain: example.com
+      helm-timeout: 15m
+    secrets:
+      kubeconfig: ${{ secrets.KUBECONFIG_PROD }}
+

@@ -1,0 +1,131 @@
+{{- if and .Values.istio.enabled .Values.istio.virtualService.enabled }}
+apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata:
+  name: {{ include "enterprise-app.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "enterprise-app.labels" . | nindent 4 }}
+spec:
+  hosts:
+    {{- if .Values.istio.virtualService.hosts }}
+    {{- toYaml .Values.istio.virtualService.hosts | nindent 4 }}
+    {{- else }}
+    - {{ include "enterprise-app.fullname" . }}
+    {{- end }}
+  {{- with .Values.istio.virtualService.gateways }}
+  gateways:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  http:
+    - name: primary
+      {{- if .Values.istio.virtualService.match }}
+      match:
+        {{- toYaml .Values.istio.virtualService.match | nindent 8 }}
+      {{- end }}
+      {{- if .Values.istio.virtualService.headers }}
+      headers:
+        {{- with .Values.istio.virtualService.headers.request }}
+        request:
+          {{- if .set }}
+          set:
+            {{- toYaml .set | nindent 12 }}
+          {{- end }}
+          {{- if .add }}
+          add:
+            {{- toYaml .add | nindent 12 }}
+          {{- end }}
+          {{- if .remove }}
+          remove:
+            {{- toYaml .remove | nindent 12 }}
+          {{- end }}
+        {{- end }}
+        {{- with .Values.istio.virtualService.headers.response }}
+        response:
+          {{- if .set }}
+          set:
+            {{- toYaml .set | nindent 12 }}
+          {{- end }}
+          {{- if .add }}
+          add:
+            {{- toYaml .add | nindent 12 }}
+          {{- end }}
+          {{- if .remove }}
+          remove:
+            {{- toYaml .remove | nindent 12 }}
+          {{- end }}
+        {{- end }}
+      {{- end }}
+      {{- if .Values.istio.virtualService.corsPolicy }}
+      corsPolicy:
+        {{- with .Values.istio.virtualService.corsPolicy }}
+        {{- if .allowOrigins }}
+        allowOrigins:
+          {{- toYaml .allowOrigins | nindent 10 }}
+        {{- end }}
+        allowMethods:
+          {{- toYaml .allowMethods | nindent 10 }}
+        allowHeaders:
+          {{- toYaml .allowHeaders | nindent 10 }}
+        {{- if .exposeHeaders }}
+        exposeHeaders:
+          {{- toYaml .exposeHeaders | nindent 10 }}
+        {{- end }}
+        maxAge: {{ .maxAge | default "24h" | quote }}
+        allowCredentials: {{ .allowCredentials | default false }}
+        {{- end }}
+      {{- end }}
+      {{- if .Values.istio.virtualService.timeout }}
+      timeout: {{ .Values.istio.virtualService.timeout }}
+      {{- end }}
+      {{- if .Values.istio.virtualService.retries }}
+      retries:
+        {{- with .Values.istio.virtualService.retries }}
+        attempts: {{ .attempts | default 3 }}
+        perTryTimeout: {{ .perTryTimeout | default "2s" }}
+        {{- if .retryOn }}
+        retryOn: {{ .retryOn }}
+        {{- end }}
+        {{- end }}
+      {{- end }}
+      {{- if .Values.istio.virtualService.fault }}
+      fault:
+        {{- with .Values.istio.virtualService.fault }}
+        {{- if .delay }}
+        delay:
+          percentage:
+            value: {{ .delay.percentage }}
+          fixedDelay: {{ .delay.fixedDelay }}
+        {{- end }}
+        {{- if .abort }}
+        abort:
+          percentage:
+            value: {{ .abort.percentage }}
+          httpStatus: {{ .abort.httpStatus }}
+        {{- end }}
+        {{- end }}
+      {{- end }}
+      {{- if eq .Values.deploymentStrategy.type "canary" }}
+      route:
+        - destination:
+            host: {{ include "enterprise-app.fullname" . }}
+            subset: stable
+          weight: 100
+        - destination:
+            host: {{ include "enterprise-app.fullname" . }}
+            subset: canary
+          weight: 0
+      {{- else }}
+      route:
+        - destination:
+            host: {{ include "enterprise-app.fullname" . }}
+            {{- if and .Values.service.enabled .Values.service.ports }}
+            port:
+              number: {{ (index .Values.service.ports 0).port | default 80 }}
+            {{- end }}
+          {{- if .Values.istio.virtualService.destinationWeight }}
+          weight: {{ .Values.istio.virtualService.destinationWeight }}
+          {{- end }}
+      {{- end }}
+{{- end }}
+

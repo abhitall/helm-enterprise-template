@@ -1,0 +1,223 @@
+# ===========================================================================
+# Helm Chart Release Workflow
+# ===========================================================================
+# This workflow packages and publishes the Helm chart to GHCR as an OCI artifact.
+# Customers can then pull the chart using:
+#   helm pull oci://ghcr.io/your-org/charts/enterprise-app --version 1.0.0
+# ===========================================================================
+
+name: Release Helm Chart
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'Chart.yaml'
+      - 'values*.yaml'
+      - 'templates/**'
+    tags:
+      - 'v*'
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Chart version override (leave empty to use Chart.yaml version)'
+        required: false
+        type: string
+
+env:
+  CHART_NAME: enterprise-app
+  REGISTRY: ghcr.io
+  CHART_REPO: ghcr.io/${{ github.repository_owner }}/charts
+
+jobs:
+  lint:
+    name: Lint Chart
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Helm
+        uses: azure/setup-helm@v4
+        with:
+          version: 'v3.14.0'
+
+      - name: Run helm lint
+        run: helm lint .
+
+      - name: Template Chart (dry-run validation)
+        run: |
+          helm template test-release . \
+            --set image.repository=test/app \
+            --set image.tag=test \
+            --debug
+
+  release:
+    name: Release Chart
+    runs-on: ubuntu-latest
+    needs: lint
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      chart-version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Helm
+        uses: azure/setup-helm@v4
+        with:
+          version: 'v3.14.0'
+
+      - name: Determine Chart Version
+        id: version
+        run: |
+          if [ -n "${{ github.event.inputs.version }}" ]; then
+            VERSION="${{ github.event.inputs.version }}"
+          elif [ "${{ github.event_name }}" == "release" ]; then
+            VERSION="${{ github.event.release.tag_name }}"
+            VERSION="${VERSION#v}"  # Remove 'v' prefix if present
+          else
+            VERSION=$(grep '^version:' Chart.yaml | awk '{print $2}')
+          fi
+          echo "version=${VERSION}" >> $GITHUB_OUTPUT
+          echo "📦 Chart version: ${VERSION}"
+
+      - name: Update Chart Version
+        run: |
+          VERSION="${{ steps.version.outputs.version }}"
+          sed -i "s/^version:.*/version: ${VERSION}/" Chart.yaml
+          echo "Updated Chart.yaml with version ${VERSION}"
+          cat Chart.yaml
+
+      - name: Login to GHCR
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login ${{ env.REGISTRY }} -u ${{ github.actor }} --password-stdin
+          echo "✅ Logged in to GHCR"
+
+      - name: Package Helm Chart
+        run: |
+          helm package . --destination /tmp/charts
+          echo "✅ Chart packaged"
+          ls -la /tmp/charts
+
+      - name: Push Chart to GHCR
+        run: |
+          VERSION="${{ steps.version.outputs.version }}"
+          CHART_PACKAGE="/tmp/charts/${CHART_NAME}-${VERSION}.tgz"
+
+          echo "🚀 Pushing chart to ${{ env.CHART_REPO }}..."
+          helm push ${CHART_PACKAGE} oci://${{ env.CHART_REPO }}
+
+          echo ""
+          echo "═══════════════════════════════════════════════════════════════"
+          echo "                   CHART PUBLISHED SUCCESSFULLY"
+          echo "═══════════════════════════════════════════════════════════════"
+          echo ""
+          echo "  📦 Chart Name:    ${CHART_NAME}"
+          echo "  🏷  Version:       ${VERSION}"
+          echo "  📍 Registry:      ${{ env.CHART_REPO }}"
+          echo ""
+          echo "  To pull this chart:"
+          echo "    helm pull oci://${{ env.CHART_REPO }}/${CHART_NAME} --version ${VERSION}"
+          echo ""
+          echo "  To install this chart:"
+          echo "    helm install my-release oci://${{ env.CHART_REPO }}/${CHART_NAME} --version ${VERSION}"
+          echo ""
+          echo "═══════════════════════════════════════════════════════════════"
+
+      - name: Create Release Notes
+        if: github.event_name == 'release'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const version = '${{ steps.version.outputs.version }}';
+            const chartRepo = '${{ env.CHART_REPO }}';
+            const chartName = '${{ env.CHART_NAME }}';
+
+            const body = `
+            ## 📦 Helm Chart Release v${version}
+
+            ### Installation
+
+            **Using OCI Registry:**
+            \`\`\`bash
+            helm install my-app oci://${chartRepo}/${chartName} --version ${version}
+            \`\`\`
+
+            **With custom values:**
+            \`\`\`bash
+            helm install my-app oci://${chartRepo}/${chartName} --version ${version} -f values.yaml
+            \`\`\`
+
+            ### For Customers
+
+            Use our reusable workflow in your repository:
+
+            \`\`\`yaml
+            jobs:
+              deploy:
+                uses: ${context.repo.owner}/${context.repo.repo}/.github/workflows/deploy-reusable.yml@v${version}
+                with:
+                  environment: production
+                  values-file: ./helm/values.yaml
+                secrets:
+                  kubeconfig: \${{ secrets.KUBECONFIG }}
+            \`\`\`
+
+            Or use the composite action:
+
+            \`\`\`yaml
+            steps:
+              - uses: ${context.repo.owner}/${context.repo.repo}@v${version}
+                with:
+                  environment: production
+                  values-file: ./values.yaml
+                  kubeconfig: \${{ secrets.KUBECONFIG }}
+            \`\`\`
+            `;
+
+            await github.rest.repos.updateRelease({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              release_id: context.payload.release.id,
+              body: body
+            });
+
+  # Update latest tag for easy consumption
+  tag-latest:
+    name: Tag Latest
+    runs-on: ubuntu-latest
+    needs: release
+    if: github.event_name == 'release' && !github.event.release.prerelease
+    permissions:
+      packages: write
+    steps:
+      - name: Set up Helm
+        uses: azure/setup-helm@v4
+        with:
+          version: 'v3.14.0'
+
+      - name: Login to GHCR
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login ${{ env.REGISTRY }} -u ${{ github.actor }} --password-stdin
+
+      - name: Pull and Re-tag as Latest
+        run: |
+          VERSION="${{ needs.release.outputs.chart-version }}"
+
+          # Pull the versioned chart
+          helm pull oci://${{ env.CHART_REPO }}/${CHART_NAME} --version ${VERSION} --untar -d /tmp/charts
+
+          # Update Chart.yaml with 'latest' as appVersion indicator
+          sed -i "s/^appVersion:.*/appVersion: \"latest\"/" /tmp/charts/${CHART_NAME}/Chart.yaml
+
+          # Re-package (version stays the same, latest is just an alias)
+          helm package /tmp/charts/${CHART_NAME} --destination /tmp/packaged
+
+          echo "✅ Latest version tagged"
+

@@ -1,0 +1,116 @@
+# ===========================================================================
+# Development Environment Values
+# ===========================================================================
+# This file contains environment-specific overrides for development.
+# Customers should customize the values below based on their needs.
+# ===========================================================================
+
+global:
+  environment: development
+  imageRegistry: ""  # Use default registry
+
+# Single replica for development
+replicaCount: 1
+
+# Image configuration - CUSTOMER MUST PROVIDE
+image:
+  repository: ""  # Required: e.g., mycompany/myapp
+  tag: "latest"
+  pullPolicy: Always
+
+# Use rolling deployment for simplicity in dev
+deploymentStrategy:
+  type: rolling
+  rolling:
+    maxSurge: 1
+    maxUnavailable: 0
+
+# Resource limits - relaxed for development
+resources:
+  limits:
+    cpu: 500m
+    memory: 512Mi
+  requests:
+    cpu: 100m
+    memory: 128Mi
+
+# Relaxed probe settings for development
+probes:
+  liveness:
+    enabled: true
+    initialDelaySeconds: 10
+    periodSeconds: 10
+    failureThreshold: 5
+  readiness:
+    enabled: true
+    initialDelaySeconds: 5
+    periodSeconds: 5
+    failureThreshold: 3
+  startup:
+    enabled: false
+
+# Disable autoscaling in development
+autoscaling:
+  enabled: false
+
+# Service configuration
+service:
+  enabled: true
+  type: ClusterIP
+  ports:
+    - name: http
+      port: 80
+      targetPort: 8080
+
+# Istio - minimal configuration for dev
+istio:
+  enabled: false  # Can enable for testing Istio features
+
+# Network policies - disabled for developer convenience
+networkPolicy:
+  enabled: false
+
+# PDB disabled in dev
+podDisruptionBudget:
+  enabled: false
+
+# Service account
+serviceAccount:
+  create: true
+  automount: true
+
+# ConfigMap for application configuration
+configMap:
+  enabled: true
+  data:
+    LOG_LEVEL: "debug"
+    ENVIRONMENT: "development"
+
+# No secrets by default - use external secret management
+secret:
+  enabled: false
+
+# Ingress for local development
+ingress:
+  enabled: false
+  # Uncomment to enable
+  # ingressClassName: nginx
+  # hosts:
+  #   - host: myapp.dev.local
+  #     paths:
+  #       - path: /
+  #         pathType: Prefix
+
+# Pod annotations for development
+podAnnotations:
+  prometheus.io/scrape: "true"
+  prometheus.io/port: "8080"
+
+# Security context - relaxed for development
+podSecurityContext:
+  runAsNonRoot: false
+
+securityContext:
+  readOnlyRootFilesystem: false
+  runAsNonRoot: false
+

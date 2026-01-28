@@ -1,0 +1,131 @@
+{{- if and .Values.istio.enabled .Values.istio.destinationRule.enabled }}
+apiVersion: networking.istio.io/v1
+kind: DestinationRule
+metadata:
+  name: {{ include "enterprise-app.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "enterprise-app.labels" . | nindent 4 }}
+spec:
+  host: {{ include "enterprise-app.fullname" . }}
+  {{- if .Values.istio.destinationRule.trafficPolicy }}
+  trafficPolicy:
+    {{- with .Values.istio.destinationRule.trafficPolicy }}
+    {{- if .connectionPool }}
+    connectionPool:
+      {{- if .connectionPool.tcp }}
+      tcp:
+        maxConnections: {{ .connectionPool.tcp.maxConnections | default 100 }}
+        {{- if .connectionPool.tcp.connectTimeout }}
+        connectTimeout: {{ .connectionPool.tcp.connectTimeout }}
+        {{- end }}
+        {{- if .connectionPool.tcp.tcpKeepalive }}
+        tcpKeepalive:
+          time: {{ .connectionPool.tcp.tcpKeepalive.time | default "7200s" }}
+          interval: {{ .connectionPool.tcp.tcpKeepalive.interval | default "75s" }}
+          probes: {{ .connectionPool.tcp.tcpKeepalive.probes | default 10 }}
+        {{- end }}
+      {{- end }}
+      {{- if .connectionPool.http }}
+      http:
+        h2UpgradePolicy: {{ .connectionPool.http.h2UpgradePolicy | default "DEFAULT" }}
+        http1MaxPendingRequests: {{ .connectionPool.http.http1MaxPendingRequests | default 1024 }}
+        http2MaxRequests: {{ .connectionPool.http.http2MaxRequests | default 1024 }}
+        maxRequestsPerConnection: {{ .connectionPool.http.maxRequestsPerConnection | default 0 }}
+        maxRetries: {{ .connectionPool.http.maxRetries | default 3 }}
+        {{- if .connectionPool.http.idleTimeout }}
+        idleTimeout: {{ .connectionPool.http.idleTimeout }}
+        {{- end }}
+      {{- end }}
+    {{- end }}
+    {{- if .loadBalancer }}
+    loadBalancer:
+      {{- if .loadBalancer.simple }}
+      simple: {{ .loadBalancer.simple }}
+      {{- end }}
+      {{- if .loadBalancer.consistentHash }}
+      consistentHash:
+        {{- if .loadBalancer.consistentHash.httpHeaderName }}
+        httpHeaderName: {{ .loadBalancer.consistentHash.httpHeaderName }}
+        {{- end }}
+        {{- if .loadBalancer.consistentHash.httpCookie }}
+        httpCookie:
+          name: {{ .loadBalancer.consistentHash.httpCookie.name }}
+          ttl: {{ .loadBalancer.consistentHash.httpCookie.ttl | default "0s" }}
+        {{- end }}
+        {{- if .loadBalancer.consistentHash.useSourceIp }}
+        useSourceIp: {{ .loadBalancer.consistentHash.useSourceIp }}
+        {{- end }}
+        {{- if .loadBalancer.consistentHash.minimumRingSize }}
+        minimumRingSize: {{ .loadBalancer.consistentHash.minimumRingSize }}
+        {{- end }}
+      {{- end }}
+      {{- if .loadBalancer.localityLbSetting }}
+      localityLbSetting:
+        {{- toYaml .loadBalancer.localityLbSetting | nindent 8 }}
+      {{- end }}
+      {{- if .loadBalancer.warmupDurationSecs }}
+      warmupDurationSecs: {{ .loadBalancer.warmupDurationSecs }}
+      {{- end }}
+    {{- end }}
+    {{- if .outlierDetection }}
+    outlierDetection:
+      consecutive5xxErrors: {{ .outlierDetection.consecutive5xxErrors | default 5 }}
+      consecutiveGatewayErrors: {{ .outlierDetection.consecutiveGatewayErrors | default 5 }}
+      interval: {{ .outlierDetection.interval | default "10s" }}
+      baseEjectionTime: {{ .outlierDetection.baseEjectionTime | default "30s" }}
+      maxEjectionPercent: {{ .outlierDetection.maxEjectionPercent | default 100 }}
+      minHealthPercent: {{ .outlierDetection.minHealthPercent | default 0 }}
+      {{- if .outlierDetection.splitExternalLocalOriginErrors }}
+      splitExternalLocalOriginErrors: {{ .outlierDetection.splitExternalLocalOriginErrors }}
+      {{- end }}
+    {{- end }}
+    {{- if .tls }}
+    tls:
+      mode: {{ .tls.mode | default "ISTIO_MUTUAL" }}
+      {{- if .tls.clientCertificate }}
+      clientCertificate: {{ .tls.clientCertificate }}
+      {{- end }}
+      {{- if .tls.privateKey }}
+      privateKey: {{ .tls.privateKey }}
+      {{- end }}
+      {{- if .tls.caCertificates }}
+      caCertificates: {{ .tls.caCertificates }}
+      {{- end }}
+      {{- if .tls.credentialName }}
+      credentialName: {{ .tls.credentialName }}
+      {{- end }}
+      {{- if .tls.subjectAltNames }}
+      subjectAltNames:
+        {{- toYaml .tls.subjectAltNames | nindent 8 }}
+      {{- end }}
+      {{- if .tls.sni }}
+      sni: {{ .tls.sni }}
+      {{- end }}
+    {{- end }}
+    {{- end }}
+  {{- end }}
+  {{- if eq .Values.deploymentStrategy.type "canary" }}
+  subsets:
+    - name: stable
+      labels:
+        {{- include "enterprise-app.selectorLabels" . | nindent 8 }}
+    - name: canary
+      labels:
+        {{- include "enterprise-app.selectorLabels" . | nindent 8 }}
+  {{- else if .Values.istio.destinationRule.subsets }}
+  subsets:
+    {{- range .Values.istio.destinationRule.subsets }}
+    - name: {{ .name }}
+      {{- if .labels }}
+      labels:
+        {{- toYaml .labels | nindent 8 }}
+      {{- end }}
+      {{- if .trafficPolicy }}
+      trafficPolicy:
+        {{- toYaml .trafficPolicy | nindent 8 }}
+      {{- end }}
+    {{- end }}
+  {{- end }}
+{{- end }}
+

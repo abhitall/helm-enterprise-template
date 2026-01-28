@@ -1,0 +1,383 @@
+# ===========================================================================
+# Composite Action for Mainframe Modernization Helm Deployment
+# ===========================================================================
+# This composite action provides an easy way for customers to deploy their
+# modernized mainframe applications to Kubernetes/OpenShift using our enterprise Helm chart.
+# Supports OpenShift on IBM Z (s390x) and LinuxONE platforms.
+#
+# Usage in customer's workflow:
+#   - uses: REPLACE_WITH_YOUR_ORG/REPLACE_WITH_REPO_NAME@v1
+#     with:
+#       environment: production
+#       values-file: ./helm/values.yaml
+#       kubeconfig: ${{ secrets.KUBECONFIG }}
+# ===========================================================================
+
+name: 'Mainframe Modernization Deploy'
+description: 'Deploy modernized mainframe applications to Kubernetes using enterprise Helm chart'
+author: 'Enterprise Platform Team'
+
+branding:
+  icon: 'upload-cloud'
+  color: 'blue'
+
+inputs:
+  # Required inputs
+  environment:
+    description: 'Target deployment environment (development, staging, production)'
+    required: true
+    default: 'development'
+
+  values-file:
+    description: 'Path to the customer values file (relative to repo root)'
+    required: true
+    default: 'values.yaml'
+
+  kubeconfig:
+    description: 'Base64-encoded kubeconfig for target cluster'
+    required: true
+
+  # Application settings
+  release-name:
+    description: 'Helm release name'
+    required: false
+    default: 'app'
+
+  namespace:
+    description: 'Kubernetes namespace for deployment'
+    required: false
+    default: 'default'
+
+  # Image settings
+  image-registry:
+    description: 'Container image registry (e.g., ghcr.io, docker.io)'
+    required: false
+    default: 'ghcr.io'
+
+  image-repository:
+    description: 'Container image repository (e.g., org/app-name)'
+    required: false
+    default: ''
+
+  image-tag:
+    description: 'Container image tag to deploy'
+    required: false
+    default: 'latest'
+
+  # Chart settings
+  chart-repository:
+    description: 'OCI repository for the enterprise Helm chart (e.g., ghcr.io/REPLACE_WITH_YOUR_ORG/charts/enterprise-app-template)'
+    required: false
+    default: 'ghcr.io/REPLACE_WITH_YOUR_ORG/charts/enterprise-app-template'
+
+  chart-version:
+    description: 'Enterprise Helm chart version to use (default: latest)'
+    required: false
+    default: ''
+
+  # Deployment strategy
+  deployment-strategy:
+    description: 'Deployment strategy: rolling, blueGreen, or canary'
+    required: false
+    default: 'rolling'
+
+  # Platform settings
+  platform:
+    description: 'Target platform: kubernetes or openshift'
+    required: false
+    default: 'kubernetes'
+
+  enable-openshift-route:
+    description: 'Enable OpenShift Route instead of Ingress (only for OpenShift platform)'
+    required: false
+    default: 'false'
+
+  # Optional settings
+  helm-timeout:
+    description: 'Helm deployment timeout'
+    required: false
+    default: '10m'
+
+  create-namespace:
+    description: 'Create namespace if it does not exist'
+    required: false
+    default: 'true'
+
+  wait:
+    description: 'Wait for deployment to complete'
+    required: false
+    default: 'true'
+
+  dry-run:
+    description: 'Perform a dry-run deployment'
+    required: false
+    default: 'false'
+
+  additional-values:
+    description: 'Additional Helm values as YAML string'
+    required: false
+    default: ''
+
+  additional-set-values:
+    description: 'Additional --set values (comma-separated key=value pairs)'
+    required: false
+    default: ''
+
+outputs:
+  release-name:
+    description: 'The Helm release name'
+    value: ${{ steps.deploy.outputs.release-name }}
+
+  revision:
+    description: 'The Helm release revision number'
+    value: ${{ steps.deploy.outputs.revision }}
+
+  namespace:
+    description: 'The Kubernetes namespace where the app was deployed'
+    value: ${{ steps.deploy.outputs.namespace }}
+
+  status:
+    description: 'The deployment status'
+    value: ${{ steps.deploy.outputs.status }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Validate Inputs
+      shell: bash
+      run: |
+        echo "🔍 Validating inputs..."
+
+        # Validate environment
+        case "${{ inputs.environment }}" in
+          development|staging|production)
+            echo "✅ Environment: ${{ inputs.environment }}"
+            ;;
+          *)
+            echo "❌ Invalid environment: ${{ inputs.environment }}"
+            echo "   Valid values: development, staging, production"
+            exit 1
+            ;;
+        esac
+
+        # Validate deployment strategy
+        case "${{ inputs.deployment-strategy }}" in
+          rolling|blueGreen|canary)
+            echo "✅ Deployment strategy: ${{ inputs.deployment-strategy }}"
+            ;;
+          *)
+            echo "❌ Invalid deployment strategy: ${{ inputs.deployment-strategy }}"
+            echo "   Valid values: rolling, blueGreen, canary"
+            exit 1
+            ;;
+        esac
+
+        # Validate platform
+        case "${{ inputs.platform }}" in
+          kubernetes|openshift)
+            echo "✅ Platform: ${{ inputs.platform }}"
+            ;;
+          *)
+            echo "❌ Invalid platform: ${{ inputs.platform }}"
+            echo "   Valid values: kubernetes, openshift"
+            exit 1
+            ;;
+        esac
+
+        echo "✅ All inputs validated"
+
+    - name: Set up Helm
+      uses: azure/setup-helm@v4
+      with:
+        version: 'v3.14.0'
+
+    - name: Set up kubectl
+      uses: azure/setup-kubectl@v3
+      with:
+        version: 'v1.28.0'
+
+    - name: Configure kubeconfig
+      shell: bash
+      run: |
+        mkdir -p ~/.kube
+        echo "${{ inputs.kubeconfig }}" | base64 -d > ~/.kube/config
+        chmod 600 ~/.kube/config
+        echo "✅ Kubeconfig configured"
+
+    - name: Install Argo Rollouts kubectl plugin
+      if: inputs.deployment-strategy != 'rolling'
+      shell: bash
+      run: |
+        curl -LO https://github.com/argoproj/argo-rollouts/releases/latest/download/kubectl-argo-rollouts-linux-amd64
+        chmod +x ./kubectl-argo-rollouts-linux-amd64
+        sudo mv ./kubectl-argo-rollouts-linux-amd64 /usr/local/bin/kubectl-argo-rollouts
+        echo "✅ Argo Rollouts plugin installed"
+
+    - name: Check values file exists
+      shell: bash
+      run: |
+        if [ ! -f "${{ inputs.values-file }}" ]; then
+          echo "❌ Values file not found: ${{ inputs.values-file }}"
+          exit 1
+        fi
+        echo "✅ Values file found: ${{ inputs.values-file }}"
+
+    - name: Prepare additional values file
+      if: inputs.additional-values != ''
+      shell: bash
+      run: |
+        echo "${{ inputs.additional-values }}" > /tmp/additional-values.yaml
+        echo "✅ Additional values file created"
+
+    - name: Login to OCI Registry
+      shell: bash
+      run: |
+        echo "${{ github.token }}" | helm registry login ghcr.io -u ${{ github.actor }} --password-stdin
+        echo "✅ Logged in to GHCR"
+
+    - name: Pull Enterprise Helm Chart
+      shell: bash
+      run: |
+        CHART_VERSION="${{ inputs.chart-version }}"
+        CHART_REF="oci://${{ inputs.chart-repository }}"
+
+        if [ -n "$CHART_VERSION" ]; then
+          CHART_REF="${CHART_REF}:${CHART_VERSION}"
+          helm pull ${CHART_REF} --untar -d /tmp/charts
+        else
+          helm pull ${CHART_REF} --untar -d /tmp/charts
+        fi
+
+        echo "✅ Enterprise Helm chart pulled"
+        echo "CHART_PATH=/tmp/charts/enterprise-app-template" >> $GITHUB_ENV
+
+    - name: Deploy Application
+      id: deploy
+      shell: bash
+      run: |
+        echo "🚀 Deploying application..."
+
+        # Build helm upgrade command
+        HELM_CMD="helm upgrade --install ${{ inputs.release-name }}"
+        HELM_CMD="${HELM_CMD} ${CHART_PATH}"
+        HELM_CMD="${HELM_CMD} --namespace ${{ inputs.namespace }}"
+
+        # Add create namespace flag
+        if [ "${{ inputs.create-namespace }}" == "true" ]; then
+          HELM_CMD="${HELM_CMD} --create-namespace"
+        fi
+
+        # Add customer values file
+        HELM_CMD="${HELM_CMD} -f ${{ inputs.values-file }}"
+
+        # Add environment-specific base values
+        ENV_VALUES="${CHART_PATH}/values-${{ inputs.environment }}.yaml"
+        if [ -f "$ENV_VALUES" ]; then
+          HELM_CMD="${HELM_CMD} -f ${ENV_VALUES}"
+        fi
+
+        # Add additional values file if provided
+        if [ -f "/tmp/additional-values.yaml" ]; then
+          HELM_CMD="${HELM_CMD} -f /tmp/additional-values.yaml"
+        fi
+
+        # Add required --set values
+        HELM_CMD="${HELM_CMD} --set global.environment=${{ inputs.environment }}"
+        HELM_CMD="${HELM_CMD} --set deploymentStrategy.type=${{ inputs.deployment-strategy }}"
+
+        # Add platform settings
+        HELM_CMD="${HELM_CMD} --set global.platform=${{ inputs.platform }}"
+
+        # Enable OpenShift routes if specified
+        if [ "${{ inputs.enable-openshift-route }}" == "true" ]; then
+          HELM_CMD="${HELM_CMD} --set route.enabled=true"
+          HELM_CMD="${HELM_CMD} --set global.openshift.route.enabled=true"
+        fi
+
+        # Add image settings if provided
+        if [ -n "${{ inputs.image-repository }}" ]; then
+          HELM_CMD="${HELM_CMD} --set image.repository=${{ inputs.image-registry }}/${{ inputs.image-repository }}"
+        fi
+
+        if [ "${{ inputs.image-tag }}" != "latest" ] && [ -n "${{ inputs.image-tag }}" ]; then
+          HELM_CMD="${HELM_CMD} --set image.tag=${{ inputs.image-tag }}"
+        fi
+
+        # Add additional set values
+        if [ -n "${{ inputs.additional-set-values }}" ]; then
+          IFS=',' read -ra SET_VALUES <<< "${{ inputs.additional-set-values }}"
+          for sv in "${SET_VALUES[@]}"; do
+            HELM_CMD="${HELM_CMD} --set ${sv}"
+          done
+        fi
+
+        # Add wait and timeout
+        if [ "${{ inputs.wait }}" == "true" ]; then
+          HELM_CMD="${HELM_CMD} --wait"
+        fi
+        HELM_CMD="${HELM_CMD} --timeout ${{ inputs.helm-timeout }}"
+
+        # Add dry-run flag
+        if [ "${{ inputs.dry-run }}" == "true" ]; then
+          HELM_CMD="${HELM_CMD} --dry-run"
+        fi
+
+        # Execute deployment
+        echo "Executing: ${HELM_CMD}"
+        eval ${HELM_CMD}
+
+        # Set outputs
+        echo "release-name=${{ inputs.release-name }}" >> $GITHUB_OUTPUT
+        echo "namespace=${{ inputs.namespace }}" >> $GITHUB_OUTPUT
+        echo "status=deployed" >> $GITHUB_OUTPUT
+
+        # Get revision
+        REVISION=$(helm history ${{ inputs.release-name }} -n ${{ inputs.namespace }} --max 1 -o json | jq -r '.[0].revision' 2>/dev/null || echo "1")
+        echo "revision=${REVISION}" >> $GITHUB_OUTPUT
+
+        echo "✅ Deployment completed successfully"
+
+    - name: Monitor Rollout (Blue-Green/Canary)
+      if: inputs.deployment-strategy != 'rolling' && inputs.dry-run == 'false'
+      shell: bash
+      run: |
+        echo "📊 Monitoring rollout..."
+        kubectl-argo-rollouts status ${{ inputs.release-name }} \
+          -n ${{ inputs.namespace }} \
+          --watch \
+          --timeout ${{ inputs.helm-timeout }}
+        echo "✅ Rollout completed"
+
+    - name: Verify Deployment
+      if: inputs.dry-run == 'false'
+      shell: bash
+      run: |
+        echo "🔍 Verifying deployment..."
+
+        if [ "${{ inputs.deployment-strategy }}" == "rolling" ]; then
+          kubectl rollout status deployment/${{ inputs.release-name }} \
+            -n ${{ inputs.namespace }} \
+            --timeout=5m
+        fi
+
+        echo ""
+        echo "📊 Deployment Status:"
+        kubectl get pods -n ${{ inputs.namespace }} -l app.kubernetes.io/instance=${{ inputs.release-name }}
+
+        echo ""
+        echo "✅ Deployment verified successfully"
+
+    - name: Output Deployment Summary
+      shell: bash
+      run: |
+        echo ""
+        echo "═══════════════════════════════════════════════════════════════"
+        echo "                   DEPLOYMENT SUMMARY"
+        echo "═══════════════════════════════════════════════════════════════"
+        echo "  Release Name:     ${{ inputs.release-name }}"
+        echo "  Namespace:        ${{ inputs.namespace }}"
+        echo "  Environment:      ${{ inputs.environment }}"
+        echo "  Strategy:         ${{ inputs.deployment-strategy }}"
+        echo "  Dry Run:          ${{ inputs.dry-run }}"
+        echo "═══════════════════════════════════════════════════════════════"
+

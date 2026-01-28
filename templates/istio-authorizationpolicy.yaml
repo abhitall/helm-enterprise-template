@@ -1,0 +1,110 @@
+{{- if and .Values.istio.enabled .Values.istio.authorizationPolicy.enabled }}
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: {{ include "enterprise-app.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "enterprise-app.labels" . | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "enterprise-app.selectorLabels" . | nindent 6 }}
+  action: {{ .Values.istio.authorizationPolicy.action | default "ALLOW" }}
+  {{- if .Values.istio.authorizationPolicy.rules }}
+  rules:
+    {{- range .Values.istio.authorizationPolicy.rules }}
+    - {{- if .from }}
+      from:
+        {{- range .from }}
+        - source:
+            {{- if .source.principals }}
+            principals:
+              {{- toYaml .source.principals | nindent 14 }}
+            {{- end }}
+            {{- if .source.notPrincipals }}
+            notPrincipals:
+              {{- toYaml .source.notPrincipals | nindent 14 }}
+            {{- end }}
+            {{- if .source.requestPrincipals }}
+            requestPrincipals:
+              {{- toYaml .source.requestPrincipals | nindent 14 }}
+            {{- end }}
+            {{- if .source.notRequestPrincipals }}
+            notRequestPrincipals:
+              {{- toYaml .source.notRequestPrincipals | nindent 14 }}
+            {{- end }}
+            {{- if .source.namespaces }}
+            namespaces:
+              {{- toYaml .source.namespaces | nindent 14 }}
+            {{- end }}
+            {{- if .source.notNamespaces }}
+            notNamespaces:
+              {{- toYaml .source.notNamespaces | nindent 14 }}
+            {{- end }}
+            {{- if .source.ipBlocks }}
+            ipBlocks:
+              {{- toYaml .source.ipBlocks | nindent 14 }}
+            {{- end }}
+            {{- if .source.notIpBlocks }}
+            notIpBlocks:
+              {{- toYaml .source.notIpBlocks | nindent 14 }}
+            {{- end }}
+        {{- end }}
+      {{- end }}
+      {{- if .to }}
+      to:
+        {{- range .to }}
+        - operation:
+            {{- if .operation.hosts }}
+            hosts:
+              {{- toYaml .operation.hosts | nindent 14 }}
+            {{- end }}
+            {{- if .operation.notHosts }}
+            notHosts:
+              {{- toYaml .operation.notHosts | nindent 14 }}
+            {{- end }}
+            {{- if .operation.ports }}
+            ports:
+              {{- toYaml .operation.ports | nindent 14 }}
+            {{- end }}
+            {{- if .operation.notPorts }}
+            notPorts:
+              {{- toYaml .operation.notPorts | nindent 14 }}
+            {{- end }}
+            {{- if .operation.methods }}
+            methods:
+              {{- toYaml .operation.methods | nindent 14 }}
+            {{- end }}
+            {{- if .operation.notMethods }}
+            notMethods:
+              {{- toYaml .operation.notMethods | nindent 14 }}
+            {{- end }}
+            {{- if .operation.paths }}
+            paths:
+              {{- toYaml .operation.paths | nindent 14 }}
+            {{- end }}
+            {{- if .operation.notPaths }}
+            notPaths:
+              {{- toYaml .operation.notPaths | nindent 14 }}
+            {{- end }}
+        {{- end }}
+      {{- end }}
+      {{- if .when }}
+      when:
+        {{- range .when }}
+        - key: {{ .key }}
+          {{- if .values }}
+          values:
+            {{- toYaml .values | nindent 12 }}
+          {{- end }}
+          {{- if .notValues }}
+          notValues:
+            {{- toYaml .notValues | nindent 12 }}
+          {{- end }}
+        {{- end }}
+      {{- end }}
+    {{- end }}
+  {{- end }}
+{{- end }}
+

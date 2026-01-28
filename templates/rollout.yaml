@@ -1,0 +1,115 @@
+{{- if or (eq .Values.deploymentStrategy.type "blueGreen") (eq .Values.deploymentStrategy.type "canary") }}
+apiVersion: argoproj.io/v1alpha1
+kind: Rollout
+metadata:
+  name: {{ include "enterprise-app.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "enterprise-app.labels" . | nindent 4 }}
+spec:
+  {{- if not .Values.autoscaling.enabled }}
+  replicas: {{ .Values.replicaCount }}
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "enterprise-app.selectorLabels" . | nindent 6 }}
+  revisionHistoryLimit: 3
+  {{- if eq .Values.deploymentStrategy.type "blueGreen" }}
+  strategy:
+    blueGreen:
+      activeService: {{ .Values.deploymentStrategy.blueGreen.activeService | default (include "enterprise-app.fullname" .) }}
+      previewService: {{ .Values.deploymentStrategy.blueGreen.previewService | default (printf "%s-preview" (include "enterprise-app.fullname" .)) }}
+      autoPromotionEnabled: {{ .Values.deploymentStrategy.blueGreen.autoPromotionEnabled }}
+      scaleDownDelaySeconds: {{ .Values.deploymentStrategy.blueGreen.scaleDownDelaySeconds | default 30 }}
+  {{- else if eq .Values.deploymentStrategy.type "canary" }}
+  strategy:
+    canary:
+      {{- with .Values.deploymentStrategy.canary.steps }}
+      steps:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      maxSurge: {{ .Values.deploymentStrategy.canary.maxSurge | default "25%" | quote }}
+      maxUnavailable: {{ .Values.deploymentStrategy.canary.maxUnavailable | default 0 }}
+      {{- if .Values.istio.enabled }}
+      trafficRouting:
+        istio:
+          virtualServices:
+            - name: {{ include "enterprise-app.fullname" . }}
+              routes:
+                - primary
+          destinationRule:
+            name: {{ include "enterprise-app.fullname" . }}
+            canarySubsetName: canary
+            stableSubsetName: stable
+      {{- end }}
+  {{- end }}
+  template:
+    metadata:
+      {{- with .Values.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      labels:
+        {{- include "enterprise-app.labels" . | nindent 8 }}
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      {{- include "enterprise-app.imagePullSecrets" . | nindent 6 }}
+      serviceAccountName: {{ include "enterprise-app.serviceAccountName" . }}
+      {{- if .Values.podSecurityContext }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      {{- end }}
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
+      containers:
+        - name: {{ .Chart.Name }}
+          image: {{ include "enterprise-app.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- if .Values.securityContext }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          {{- end }}
+          ports:
+            {{- range .Values.containerPorts }}
+            - name: {{ .name }}
+              containerPort: {{ .port }}
+              protocol: {{ .protocol | default "TCP" }}
+            {{- end }}
+          {{- include "enterprise-app.livenessProbe" . | nindent 10 }}
+          {{- include "enterprise-app.readinessProbe" . | nindent 10 }}
+          {{- include "enterprise-app.startupProbe" . | nindent 10 }}
+          {{- with .Values.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.env }}
+          env:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.envFrom }}
+          envFrom:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.volumeMounts }}
+          volumeMounts:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+      {{- with .Values.volumes }}
+      volumes:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}
+

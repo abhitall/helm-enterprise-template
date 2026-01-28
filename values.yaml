@@ -1,0 +1,328 @@
+global:
+  environment: ""
+  imageRegistry: ""
+  imagePullSecrets: []
+  # Platform configuration: kubernetes, openshift
+  platform: ""
+  # OpenShift-specific configurations
+  openshift:
+    # Enable OpenShift Routes instead of Ingress
+    route:
+      enabled: false
+    # Security Context Constraint to use (leave empty to use default restricted-v2)
+    scc: ""
+
+nameOverride: ""
+fullnameOverride: ""
+
+image:
+  repository: ""
+  tag: ""
+  pullPolicy: IfNotPresent
+  pullSecrets: []
+
+replicaCount: 1
+
+deploymentStrategy:
+  type: rolling
+  rolling:
+    maxSurge: "25%"
+    maxUnavailable: "25%"
+  blueGreen:
+    autoPromotionEnabled: false
+    autoPromotionSeconds: 0
+    previewReplicaCount: 1
+    scaleDownDelaySeconds: 30
+    previewService: ""
+    activeService: ""
+    prePromotionAnalysis:
+      enabled: false
+      templates: []
+      args: []
+    postPromotionAnalysis:
+      enabled: false
+      templates: []
+      args: []
+  canary:
+    steps:
+      - setWeight: 20
+      - pause:
+          duration: "30s"
+      - setWeight: 40
+      - pause:
+          duration: "30s"
+      - setWeight: 60
+      - pause:
+          duration: "30s"
+      - setWeight: 80
+      - pause:
+          duration: "30s"
+    maxSurge: "25%"
+    maxUnavailable: 0
+    trafficRouting:
+      istio:
+        virtualServices:
+          - name: ""
+            routes:
+              - primary
+        destinationRule:
+          name: ""
+          canarySubsetName: canary
+          stableSubsetName: stable
+    analysis:
+      enabled: false
+      interval: "1m"
+      threshold: 5
+      maxWeight: 50
+      stepWeight: 10
+
+containerPorts:
+  - name: http
+    port: 8080
+    protocol: TCP
+
+resources:
+  requests:
+    cpu: "100m"
+    memory: "128Mi"
+  limits:
+    cpu: "500m"
+    memory: "512Mi"
+
+livenessProbe:
+  enabled: true
+  httpGet:
+    path: /health
+    port: http
+  initialDelaySeconds: 30
+  periodSeconds: 10
+  timeoutSeconds: 5
+  failureThreshold: 3
+  successThreshold: 1
+
+readinessProbe:
+  enabled: true
+  httpGet:
+    path: /ready
+    port: http
+  initialDelaySeconds: 10
+  periodSeconds: 10
+  timeoutSeconds: 5
+  failureThreshold: 3
+  successThreshold: 1
+
+startupProbe:
+  enabled: false
+  httpGet:
+    path: /health
+    port: http
+  initialDelaySeconds: 10
+  periodSeconds: 10
+  timeoutSeconds: 5
+  failureThreshold: 30
+  successThreshold: 1
+
+autoscaling:
+  enabled: false
+  minReplicas: 1
+  maxReplicas: 10
+  targetCPUUtilizationPercentage: 80
+  targetMemoryUtilizationPercentage: 80
+  customMetrics: []
+  behavior:
+    scaleDown:
+      stabilizationWindowSeconds: 300
+      policies:
+        - type: Percent
+          value: 100
+          periodSeconds: 15
+    scaleUp:
+      stabilizationWindowSeconds: 0
+      policies:
+        - type: Percent
+          value: 100
+          periodSeconds: 15
+        - type: Pods
+          value: 4
+          periodSeconds: 15
+      selectPolicy: Max
+
+service:
+  enabled: true
+  type: ClusterIP
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+      protocol: TCP
+  annotations: {}
+  sessionAffinity: None
+  # LoadBalancer specific settings
+  loadBalancerIP: ""
+  loadBalancerSourceRanges: []
+  externalTrafficPolicy: ""
+  clusterIP: ""
+
+# OpenShift Route configuration (alternative to Ingress)
+route:
+  enabled: false
+  host: ""
+  path: ""
+  # TLS termination type: edge, reencrypt, passthrough
+  tls:
+    enabled: true
+    termination: edge
+    insecureEdgeTerminationPolicy: Redirect
+    # For reencrypt termination
+    destinationCACertificate: ""
+  # Annotations for the route
+  annotations: {}
+  # Wildcard policy: None, Subdomain
+  wildcardPolicy: None
+
+istio:
+  enabled: true
+  virtualService:
+    enabled: true
+    hosts: []
+    gateways: []
+    timeout: "30s"
+    retries:
+      attempts: 3
+      perTryTimeout: "10s"
+      retryOn: "5xx,reset,connect-failure"
+    cors:
+      enabled: false
+      allowOrigins: []
+      allowMethods: []
+      allowHeaders: []
+      exposeHeaders: []
+      maxAge: "24h"
+      allowCredentials: false
+  destinationRule:
+    enabled: true
+    trafficPolicy:
+      connectionPool:
+        tcp:
+          maxConnections: 100
+          connectTimeout: "10s"
+        http:
+          h2UpgradePolicy: UPGRADE
+          http1MaxPendingRequests: 100
+          http2MaxRequests: 1000
+          maxRequestsPerConnection: 100
+          maxRetries: 3
+      loadBalancer:
+        simple: ROUND_ROBIN
+        consistentHash: {}
+      outlierDetection:
+        consecutive5xxErrors: 5
+        consecutiveGatewayErrors: 0
+        interval: "30s"
+        baseEjectionTime: "30s"
+        maxEjectionPercent: 100
+        minHealthPercent: 0
+      tls:
+        mode: ISTIO_MUTUAL
+  serviceEntries: []
+  authorizationPolicy:
+    enabled: false
+    action: ALLOW
+    rules: []
+
+networkPolicy:
+  enabled: false
+  ingress:
+    enabled: false
+    rules: []
+  egress:
+    enabled: false
+    allowDNS: true
+    rules: []
+
+podDisruptionBudget:
+  enabled: false
+  minAvailable: ""
+  maxUnavailable: ""
+
+serviceAccount:
+  create: true
+  name: ""
+  annotations: {}
+  automountServiceAccountToken: true
+
+rbac:
+  create: false
+  rules: []
+
+configMap:
+  enabled: false
+  annotations: {}
+  data: {}
+  files: {}
+
+secret:
+  enabled: false
+  annotations: {}
+  type: Opaque
+  stringData: {}
+  data: {}
+
+ingress:
+  enabled: false
+  ingressClassName: ""
+  annotations: {}
+  hosts: []
+  tls: []
+
+env: []
+envFrom: []
+volumes: []
+volumeMounts: []
+podAnnotations: {}
+podLabels: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}
+topologySpreadConstraints: []
+priorityClassName: ""
+terminationGracePeriodSeconds: 30
+lifecycle: {}
+labels: {}
+
+# OpenShift restricted-v2 SCC compliant Pod Security Context
+# These settings ensure compatibility with OpenShift's restricted-v2 SCC
+podSecurityContext:
+  # Run as non-root user (required by OpenShift restricted-v2 SCC)
+  runAsNonRoot: true
+  # Use a UID that doesn't require root
+  # Leave empty to let OpenShift assign a UID from the namespace range
+  runAsUser: null
+  runAsGroup: null
+  # File system group (used for volume permissions)
+  fsGroup: null
+  # Seccomp profile (required by OpenShift restricted-v2 SCC)
+  seccompProfile:
+    type: RuntimeDefault
+
+# OpenShift restricted-v2 SCC compliant Container Security Context
+securityContext:
+  # Disable privilege escalation (required by OpenShift restricted-v2 SCC)
+  allowPrivilegeEscalation: false
+  # Run as non-root
+  runAsNonRoot: true
+  # Don't use a specific UID - let OpenShift assign one
+  runAsUser: null
+  runAsGroup: null
+  # Read-only root filesystem (recommended for security)
+  readOnlyRootFilesystem: true
+  # Drop all capabilities (required by OpenShift restricted-v2 SCC)
+  capabilities:
+    drop:
+      - ALL
+    # Only NET_BIND_SERVICE can be added in restricted-v2 SCC
+    add: []
+  # Seccomp profile (required by OpenShift restricted-v2 SCC)
+  seccompProfile:
+    type: RuntimeDefault
+

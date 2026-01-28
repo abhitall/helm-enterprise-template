@@ -1,0 +1,501 @@
+# ===========================================================================
+# Reusable Workflow for Mainframe Modernization Deployment
+# ===========================================================================
+# This workflow can be called from customer repositories to deploy their
+# modernized mainframe applications using our enterprise Helm chart.
+#
+# Usage in customer's workflow:
+#   jobs:
+#     deploy:
+#       uses: your-org/helm-enterprise-template/.github/workflows/deploy-reusable.yml@v1
+#       with:
+#         environment: production
+#         values-file: ./helm/values.yaml
+#       secrets:
+#         kubeconfig: ${{ secrets.KUBECONFIG }}
+# ===========================================================================
+
+name: Reusable Deploy Workflow
+
+on:
+  workflow_call:
+    inputs:
+      # Environment configuration
+      environment:
+        description: 'Target deployment environment'
+        required: true
+        type: string
+        default: 'development'
+
+      values-file:
+        description: 'Path to customer values file'
+        required: true
+        type: string
+        default: 'values.yaml'
+
+      extra-values-files:
+        description: 'Comma-separated list of additional values files'
+        required: false
+        type: string
+        default: ''
+
+      # Release configuration
+      release-name:
+        description: 'Helm release name'
+        required: false
+        type: string
+        default: 'app'
+
+      namespace:
+        description: 'Kubernetes namespace'
+        required: false
+        type: string
+        default: 'default'
+
+      # Image configuration
+      image-registry:
+        description: 'Container image registry'
+        required: false
+        type: string
+        default: 'ghcr.io'
+
+      image-repository:
+        description: 'Container image repository'
+        required: false
+        type: string
+        default: ''
+
+      image-tag:
+        description: 'Container image tag'
+        required: false
+        type: string
+        default: 'latest'
+
+      # Chart configuration
+      chart-repository:
+        description: 'OCI repository for the enterprise Helm chart'
+        required: false
+        type: string
+        default: 'ghcr.io/your-org/charts/enterprise-app'
+
+      chart-version:
+        description: 'Enterprise chart version (empty for latest)'
+        required: false
+        type: string
+        default: ''
+
+      # Deployment configuration
+      deployment-strategy:
+        description: 'Deployment strategy: rolling, blueGreen, canary'
+        required: false
+        type: string
+        default: 'rolling'
+
+      helm-timeout:
+        description: 'Helm deployment timeout'
+        required: false
+        type: string
+        default: '10m'
+
+      create-namespace:
+        description: 'Create namespace if not exists'
+        required: false
+        type: boolean
+        default: true
+
+      wait-for-ready:
+        description: 'Wait for deployment to be ready'
+        required: false
+        type: boolean
+        default: true
+
+      dry-run:
+        description: 'Perform dry-run only'
+        required: false
+        type: boolean
+        default: false
+
+      # Build configuration
+      build-image:
+        description: 'Build and push container image'
+        required: false
+        type: boolean
+        default: true
+
+      dockerfile-path:
+        description: 'Path to Dockerfile'
+        required: false
+        type: string
+        default: 'Dockerfile'
+
+      build-context:
+        description: 'Docker build context'
+        required: false
+        type: string
+        default: '.'
+
+      # Additional settings
+      additional-set-values:
+        description: 'Additional --set values (comma-separated)'
+        required: false
+        type: string
+        default: ''
+
+      enable-istio:
+        description: 'Enable Istio service mesh features'
+        required: false
+        type: boolean
+        default: true
+
+      domain:
+        description: 'Domain for ingress configuration'
+        required: false
+        type: string
+        default: ''
+
+      runner:
+        description: 'GitHub Actions runner to use'
+        required: false
+        type: string
+        default: 'ubuntu-latest'
+
+    secrets:
+      kubeconfig:
+        description: 'Base64-encoded kubeconfig'
+        required: true
+
+      registry-username:
+        description: 'Container registry username'
+        required: false
+
+      registry-password:
+        description: 'Container registry password'
+        required: false
+
+      additional-secrets:
+        description: 'Additional secrets as JSON (for Helm values)'
+        required: false
+
+    outputs:
+      release-name:
+        description: 'Helm release name'
+        value: ${{ jobs.deploy.outputs.release-name }}
+
+      image-tag:
+        description: 'Deployed image tag'
+        value: ${{ jobs.build.outputs.image-tag }}
+
+      image-digest:
+        description: 'Deployed image digest'
+        value: ${{ jobs.build.outputs.image-digest }}
+
+      deployment-status:
+        description: 'Deployment status'
+        value: ${{ jobs.deploy.outputs.status }}
+
+env:
+  HELM_CHART_REPO: ${{ inputs.chart-repository }}
+
+jobs:
+  # ===========================================================================
+  # Lint and Validate
+  # ===========================================================================
+  validate:
+    name: Validate Configuration
+    runs-on: ${{ inputs.runner }}
+    steps:
+      - name: Checkout Customer Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Helm
+        uses: azure/setup-helm@v4
+        with:
+          version: 'v3.14.0'
+
+      - name: Validate Values File Exists
+        run: |
+          if [ ! -f "${{ inputs.values-file }}" ]; then
+            echo "❌ Values file not found: ${{ inputs.values-file }}"
+            echo ""
+            echo "Please create a values file in your repository."
+            echo "You can use the following minimal structure:"
+            echo ""
+            echo "---"
+            echo "image:"
+            echo "  repository: your-registry/your-app"
+            echo "  tag: latest"
+            echo ""
+            echo "replicaCount: 1"
+            echo ""
+            echo "containerPorts:"
+            echo "  - name: http"
+            echo "    port: 8080"
+            echo "---"
+            exit 1
+          fi
+          echo "✅ Values file found"
+
+      - name: Validate Values File Syntax
+        run: |
+          echo "🔍 Validating YAML syntax..."
+          python3 -c "import yaml; yaml.safe_load(open('${{ inputs.values-file }}'))"
+          echo "✅ YAML syntax valid"
+
+      - name: Login to OCI Registry
+        run: |
+          echo "${{ github.token }}" | helm registry login ghcr.io -u ${{ github.actor }} --password-stdin
+
+      - name: Pull and Template Chart
+        run: |
+          # Pull the enterprise chart
+          CHART_VERSION="${{ inputs.chart-version }}"
+          if [ -n "$CHART_VERSION" ]; then
+            helm pull oci://${{ env.HELM_CHART_REPO }} --version $CHART_VERSION --untar -d /tmp/charts
+          else
+            helm pull oci://${{ env.HELM_CHART_REPO }} --untar -d /tmp/charts
+          fi
+
+          # Validate template with customer values
+          echo "🔍 Validating Helm template..."
+          helm template test-release /tmp/charts/enterprise-app \
+            -f ${{ inputs.values-file }} \
+            --set image.repository=test/app \
+            --set image.tag=test \
+            --debug > /dev/null
+
+          echo "✅ Helm template validation passed"
+
+  # ===========================================================================
+  # Build Container Image (Optional)
+  # ===========================================================================
+  build:
+    name: Build Container Image
+    runs-on: ${{ inputs.runner }}
+    needs: validate
+    if: inputs.build-image == true
+    outputs:
+      image-tag: ${{ steps.meta.outputs.version }}
+      image-digest: ${{ steps.build.outputs.digest }}
+    steps:
+      - name: Checkout Customer Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ inputs.image-registry }}
+          username: ${{ secrets.registry-username || github.actor }}
+          password: ${{ secrets.registry-password || github.token }}
+
+      - name: Extract metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ inputs.image-registry }}/${{ inputs.image-repository || github.repository }}
+          tags: |
+            type=ref,event=branch
+            type=ref,event=pr
+            type=semver,pattern={{version}}
+            type=sha,prefix=sha-
+            type=raw,value=${{ inputs.image-tag }},enable=${{ inputs.image-tag != 'latest' }}
+
+      - name: Build and push
+        id: build
+        uses: docker/build-push-action@v5
+        with:
+          context: ${{ inputs.build-context }}
+          file: ${{ inputs.dockerfile-path }}
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          platforms: linux/amd64,linux/arm64
+
+  # ===========================================================================
+  # Deploy Application
+  # ===========================================================================
+  deploy:
+    name: Deploy to ${{ inputs.environment }}
+    runs-on: ${{ inputs.runner }}
+    needs: [validate, build]
+    if: always() && needs.validate.result == 'success' && (needs.build.result == 'success' || needs.build.result == 'skipped')
+    environment:
+      name: ${{ inputs.environment }}
+      url: https://${{ inputs.environment != 'production' && format('{0}.', inputs.environment) || '' }}${{ inputs.domain }}
+    outputs:
+      release-name: ${{ steps.deploy.outputs.release-name }}
+      status: ${{ steps.deploy.outputs.status }}
+    steps:
+      - name: Checkout Customer Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Helm
+        uses: azure/setup-helm@v4
+        with:
+          version: 'v3.14.0'
+
+      - name: Set up kubectl
+        uses: azure/setup-kubectl@v3
+        with:
+          version: 'v1.28.0'
+
+      - name: Install Argo Rollouts kubectl plugin
+        if: inputs.deployment-strategy != 'rolling'
+        run: |
+          curl -LO https://github.com/argoproj/argo-rollouts/releases/latest/download/kubectl-argo-rollouts-linux-amd64
+          chmod +x ./kubectl-argo-rollouts-linux-amd64
+          sudo mv ./kubectl-argo-rollouts-linux-amd64 /usr/local/bin/kubectl-argo-rollouts
+
+      - name: Configure kubeconfig
+        run: |
+          mkdir -p ~/.kube
+          echo "${{ secrets.kubeconfig }}" | base64 -d > ~/.kube/config
+          chmod 600 ~/.kube/config
+
+      - name: Login to OCI Registry
+        run: |
+          echo "${{ github.token }}" | helm registry login ghcr.io -u ${{ github.actor }} --password-stdin
+
+      - name: Pull Enterprise Helm Chart
+        run: |
+          CHART_VERSION="${{ inputs.chart-version }}"
+          if [ -n "$CHART_VERSION" ]; then
+            helm pull oci://${{ env.HELM_CHART_REPO }} --version $CHART_VERSION --untar -d /tmp/charts
+          else
+            helm pull oci://${{ env.HELM_CHART_REPO }} --untar -d /tmp/charts
+          fi
+          echo "CHART_PATH=/tmp/charts/enterprise-app" >> $GITHUB_ENV
+
+      - name: Prepare Secrets Values
+        if: secrets.additional-secrets != ''
+        run: |
+          echo '${{ secrets.additional-secrets }}' | jq -r 'to_entries | .[] | "secret.\(.key)=\(.value)"' > /tmp/secret-values.txt
+
+      - name: Deploy Application
+        id: deploy
+        run: |
+          # Determine image tag
+          IMAGE_TAG="${{ needs.build.outputs.image-tag || inputs.image-tag }}"
+          IMAGE_REPO="${{ inputs.image-registry }}/${{ inputs.image-repository || github.repository }}"
+
+          # Build helm command
+          HELM_CMD="helm upgrade --install ${{ inputs.release-name }}"
+          HELM_CMD="${HELM_CMD} ${CHART_PATH}"
+          HELM_CMD="${HELM_CMD} --namespace ${{ inputs.namespace }}"
+
+          # Create namespace if needed
+          if [ "${{ inputs.create-namespace }}" == "true" ]; then
+            HELM_CMD="${HELM_CMD} --create-namespace"
+          fi
+
+          # Add customer values
+          HELM_CMD="${HELM_CMD} -f ${{ inputs.values-file }}"
+
+          # Add extra values files
+          if [ -n "${{ inputs.extra-values-files }}" ]; then
+            IFS=',' read -ra EXTRA_FILES <<< "${{ inputs.extra-values-files }}"
+            for f in "${EXTRA_FILES[@]}"; do
+              HELM_CMD="${HELM_CMD} -f ${f}"
+            done
+          fi
+
+          # Add environment-specific overrides
+          HELM_CMD="${HELM_CMD} --set global.environment=${{ inputs.environment }}"
+          HELM_CMD="${HELM_CMD} --set deploymentStrategy.type=${{ inputs.deployment-strategy }}"
+          HELM_CMD="${HELM_CMD} --set istio.enabled=${{ inputs.enable-istio }}"
+
+          # Add image settings
+          if [ -n "${{ inputs.image-repository }}" ]; then
+            HELM_CMD="${HELM_CMD} --set image.repository=${IMAGE_REPO}"
+            HELM_CMD="${HELM_CMD} --set image.tag=${IMAGE_TAG}"
+          fi
+
+          # Add domain settings
+          if [ -n "${{ inputs.domain }}" ]; then
+            if [ "${{ inputs.environment }}" == "production" ]; then
+              HOST="${{ inputs.domain }}"
+            else
+              HOST="${{ inputs.environment }}.${{ inputs.domain }}"
+            fi
+            HELM_CMD="${HELM_CMD} --set ingress.hosts[0].host=${HOST}"
+            HELM_CMD="${HELM_CMD} --set ingress.tls[0].hosts[0]=${HOST}"
+            HELM_CMD="${HELM_CMD} --set istio.virtualService.hosts[0]=${HOST}"
+          fi
+
+          # Add additional set values
+          if [ -n "${{ inputs.additional-set-values }}" ]; then
+            IFS=',' read -ra SET_VALUES <<< "${{ inputs.additional-set-values }}"
+            for sv in "${SET_VALUES[@]}"; do
+              HELM_CMD="${HELM_CMD} --set ${sv}"
+            done
+          fi
+
+          # Add secret values
+          if [ -f "/tmp/secret-values.txt" ]; then
+            while IFS= read -r line; do
+              HELM_CMD="${HELM_CMD} --set ${line}"
+            done < /tmp/secret-values.txt
+          fi
+
+          # Add wait and timeout
+          if [ "${{ inputs.wait-for-ready }}" == "true" ]; then
+            HELM_CMD="${HELM_CMD} --wait"
+          fi
+          HELM_CMD="${HELM_CMD} --timeout ${{ inputs.helm-timeout }}"
+
+          # Add dry-run flag
+          if [ "${{ inputs.dry-run }}" == "true" ]; then
+            HELM_CMD="${HELM_CMD} --dry-run"
+          fi
+
+          # Execute deployment
+          echo "🚀 Deploying to ${{ inputs.environment }}..."
+          eval ${HELM_CMD}
+
+          # Set outputs
+          echo "release-name=${{ inputs.release-name }}" >> $GITHUB_OUTPUT
+          echo "status=deployed" >> $GITHUB_OUTPUT
+
+          echo "✅ Deployment completed"
+
+      - name: Monitor Rollout
+        if: inputs.deployment-strategy != 'rolling' && inputs.dry-run == false
+        run: |
+          echo "📊 Monitoring ${{ inputs.deployment-strategy }} rollout..."
+          kubectl-argo-rollouts status ${{ inputs.release-name }} \
+            -n ${{ inputs.namespace }} \
+            --watch \
+            --timeout ${{ inputs.helm-timeout }}
+
+      - name: Verify Deployment
+        if: inputs.dry-run == false
+        run: |
+          echo "🔍 Verifying deployment..."
+
+          if [ "${{ inputs.deployment-strategy }}" == "rolling" ]; then
+            kubectl rollout status deployment/${{ inputs.release-name }} \
+              -n ${{ inputs.namespace }} \
+              --timeout=5m
+          fi
+
+          echo ""
+          echo "📊 Pod Status:"
+          kubectl get pods -n ${{ inputs.namespace }} -l app.kubernetes.io/instance=${{ inputs.release-name }}
+
+      - name: Deployment Summary
+        run: |
+          echo ""
+          echo "═══════════════════════════════════════════════════════════════"
+          echo "                   DEPLOYMENT SUMMARY"
+          echo "═══════════════════════════════════════════════════════════════"
+          echo "  🏷  Release:      ${{ inputs.release-name }}"
+          echo "  📦 Namespace:    ${{ inputs.namespace }}"
+          echo "  🌍 Environment:  ${{ inputs.environment }}"
+          echo "  🔄 Strategy:     ${{ inputs.deployment-strategy }}"
+          echo "  🐳 Image Tag:    ${{ needs.build.outputs.image-tag || inputs.image-tag }}"
+          echo "═══════════════════════════════════════════════════════════════"
+

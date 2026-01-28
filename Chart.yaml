@@ -1,0 +1,27 @@
+apiVersion: v2
+name: enterprise-app-template
+description: Enterprise Helm chart template for OpenShift/Kubernetes with Istio and multi-strategy deployments
+type: application
+version: 1.0.0
+appVersion: "1.0.0"
+kubeVersion: ">=1.26.0-0"
+keywords:
+  - enterprise
+  - openshift
+  - kubernetes
+  - helm
+  - istio
+  - mainframe
+  - modernization
+  - s390x
+  - ibm-z
+home: https://github.com/REPLACE_WITH_YOUR_ORG/REPLACE_WITH_REPO_NAME
+sources:
+  - https://github.com/REPLACE_WITH_YOUR_ORG/REPLACE_WITH_REPO_NAME
+maintainers:
+  - name: REPLACE_WITH_MAINTAINER_NAME
+    email: maintainer@example.com
+annotations:
+  artifacthub.io/license: MIT
+  artifacthub.io/prerelease: "false"
+  artifacthub.io/operator: "false"
